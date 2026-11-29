@@ -5110,7 +5110,13 @@ async function addDomain(domain) {
 // Zwalnia miejsce na koncie przed limitem 1118: kasuje najstarsze strefy, które nigdy
 // nie zostały aktywowane (pending/initializing) — i tak są martwe, bo nikt nie ustawił NS.
 async function freeZoneSlots(account, url, body, headers) {
-	const botDomain = await getPublicDomain().catch(() => null);
+	// Domeny, których nigdy nie wolno ruszać: bot i jego publiczna domena.
+	const protectedNames = new Set(
+		[await getPublicDomain().catch(() => null), process.env.BOT_DOMAIN, process.env.WEBHOOK_URL && new URL(process.env.WEBHOOK_URL).hostname]
+			.filter(Boolean)
+			.map((d) => String(d).replace(/^https?:\/\//, "").split("/")[0].split(":")[0]),
+	);
+	protectedNames.add(body.name);
 	let zones = [];
 	try {
 		const listUrl = new URL(url);
@@ -5124,7 +5130,7 @@ async function freeZoneSlots(account, url, body, headers) {
 	const cutoff = Date.now() - 24 * 60 * 60 * 1000;
 	const candidates = zones
 		.filter((z) => ["pending", "initializing"].includes(z.status))
-		.filter((z) => z.name !== botDomain && z.name !== body.name)
+		.filter((z) => !protectedNames.has(z.name))
 		.sort((a, b) => new Date(a.modified_on || a.created_on || 0) - new Date(b.modified_on || b.created_on || 0));
 	// Najpierw stare (>24h), potem >2h, a na końcu wszystkie porzucone — byle odzyskać miejsce.
 	const age = (z) => new Date(z.modified_on || z.created_on || 0).getTime();
@@ -5170,10 +5176,20 @@ async function provisionZone(domain, account) {
 				headers,
 			}
 		).catch(async (err) => {
-			// 1118 = limit stref na koncie. Zwolnij miejsce najstarszymi porzuconymi strefami.
+			// 1118 = limit stref na koncie. Zwolnij miejsce i poczekaj, aż CF odda slot.
 			if (err.response?.data?.errors?.[0]?.code !== 1118) throw err;
 			await freeZoneSlots(account, url, body, headers);
-			return axios.post(url, body, { headers });
+			let last = err;
+			for (let attempt = 0; attempt < 6; attempt += 1) {
+				await new Promise((r) => setTimeout(r, 8000));
+				try {
+					return await axios.post(url, body, { headers });
+				} catch (retryErr) {
+					last = retryErr;
+					if (retryErr.response?.data?.errors?.[0]?.code !== 1118) throw retryErr;
+				}
+			}
+			throw last;
 		});
 
 		zoneId = response.data.result?.id;
