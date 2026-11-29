@@ -5107,9 +5107,41 @@ async function addDomain(domain) {
 	return null;
 }
 
+// Zwalnia miejsce na koncie przed limitem 1118: kasuje najstarsze strefy, które nigdy
+// nie zostały aktywowane (pending/initializing) — i tak są martwe, bo nikt nie ustawił NS.
+async function freeZoneSlots(account, url, body, headers) {
+	const botDomain = await getPublicDomain().catch(() => null);
+	let zones = [];
+	try {
+		const listUrl = new URL(url);
+		const res = await axios.get(`${listUrl.origin}${listUrl.pathname}?per_page=100&page=1`, { headers });
+		zones = res.data?.result || [];
+	} catch (err) {
+		console.warn("[Cloudflare] Nie udało się pobrać stref do zwolnienia miejsca:", err.message);
+		return;
+	}
+
+	const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+	const victims = zones
+		.filter((z) => ["pending", "initializing"].includes(z.status))
+		.filter((z) => z.name !== botDomain && z.name !== body.name)
+		.filter((z) => new Date(z.modified_on || z.created_on || 0).getTime() < cutoff)
+		.sort((a, b) => new Date(a.modified_on || a.created_on || 0) - new Date(b.modified_on || b.created_on || 0));
+
+	// Limit CF to ~10 nieaktywowanych stref — zwalniamy zapas na kilka kolejnych domen.
+	const need = Math.max(3, zones.length - 5);
+	for (const zone of victims.slice(0, need)) {
+		try {
+			await axios.delete(`${new URL(url).origin}${new URL(url).pathname}/${zone.id}`, { headers });
+			console.warn(`[Cloudflare] Zwolniono miejsce — usunięto porzuconą strefę ${zone.name} (${zone.status}).`);
+		} catch (err) {
+			// nieistotne, próbujemy dalej
+		}
+	}
+}
+
 async function provisionZone(domain, account) {
 	const headers = getCloudflareHeaders(account);
-
 	const existingDomains = await axios.get(`${CLOUDFLARE_API_URL}/zones?name=${domain}`, {
 		headers,
 	});
@@ -5133,9 +5165,14 @@ async function provisionZone(domain, account) {
 			url, body, {
 				headers,
 			}
-		);
+		).catch(async (err) => {
+			// 1118 = limit stref na koncie. Zwolnij miejsce najstarszymi porzuconymi strefami.
+			if (err.response?.data?.errors?.[0]?.code !== 1118) throw err;
+			await freeZoneSlots(account, url, body, headers);
+			return axios.post(url, body, { headers });
+		});
 
-		zoneId = response.data.result.id;
+		zoneId = response.data.result?.id;
 	}
 
 	if (!zoneId) return null;
