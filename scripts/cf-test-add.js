@@ -11,7 +11,7 @@ const API = 'https://api.cloudflare.com/client/v4';
 	const account = acc.data?.result?.[0]?.id;
 	console.log('account id:', account);
 	const domain = `probe${Date.now()}.sbs`;
-	const res = await axios.post(`${API}/zones`, {
+	const res = await axios.post(`${API}/zones?account.id=${account}`, {
 		name: domain,
 		account: { id: account },
 	}, { headers: h });

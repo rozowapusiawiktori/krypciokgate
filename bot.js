@@ -5120,13 +5120,17 @@ async function provisionZone(domain, account) {
 	} else {
 		// jump_start:true powoduje u tokenów API błąd 1118 (limit stref), więc tworzymy bez niego.
 		const body = { name: domain };
-		// Tokeny API nie mają kontekstu konta — trzeba je wskazać jawnie.
+		let url = `${CLOUDFLARE_API_URL}/zones`;
+		// Tokeny API nie mają kontekstu konta — trzeba je wskazać jawnie w query.
 		if (isCloudflareToken(account?.key)) {
 			const accId = await getCloudflareAccountId(account);
-			if (accId) body.account = { id: accId };
+			if (accId) {
+				body.account = { id: accId };
+				url += `?account.id=${accId}`;
+			}
 		}
 		const response = await axios.post(
-			`${CLOUDFLARE_API_URL}/zones`, body, {
+			url, body, {
 				headers,
 			}
 		);
