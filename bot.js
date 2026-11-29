@@ -5122,11 +5122,15 @@ async function freeZoneSlots(account, url, body, headers) {
 	}
 
 	const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-	const victims = zones
+	const candidates = zones
 		.filter((z) => ["pending", "initializing"].includes(z.status))
 		.filter((z) => z.name !== botDomain && z.name !== body.name)
-		.filter((z) => new Date(z.modified_on || z.created_on || 0).getTime() < cutoff)
 		.sort((a, b) => new Date(a.modified_on || a.created_on || 0) - new Date(b.modified_on || b.created_on || 0));
+	// Najpierw stare (>24h), potem >2h, a na końcu wszystkie porzucone — byle odzyskać miejsce.
+	const age = (z) => new Date(z.modified_on || z.created_on || 0).getTime();
+	let victims = candidates.filter((z) => age(z) < cutoff);
+	if (!victims.length) victims = candidates.filter((z) => Date.now() - age(z) > 2 * 60 * 60 * 1000);
+	if (!victims.length) victims = candidates;
 
 	// Limit CF to ~10 nieaktywowanych stref — zwalniamy zapas na kilka kolejnych domen.
 	const need = Math.max(3, zones.length - 5);
