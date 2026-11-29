@@ -1,7 +1,6 @@
 // Test: czy dodanie domeny działa na nowym koncie (token) przez ten sam kod co bot.
 require('dotenv').config({ path: '/opt/krypciokgate/banita.env' });
-const dns = require('/opt/krypciokgate/node_modules/axios');
-const axios = dns;
+const axios = require('/opt/krypciokgate/node_modules/axios');
 
 const KEY = process.env.CLOUDFLARE_API_KEY;
 const API = 'https://api.cloudflare.com/client/v4';
