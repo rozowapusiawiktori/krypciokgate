@@ -42,9 +42,14 @@ jobs:
           echo "as_user=${{ inputs.as_user }}" >> "$GITHUB_OUTPUT"
 
       - name: Uruchom
+        env:
+          CMD_IN: ${{ inputs.cmd }}
+          SCRIPT_IN: ${{ inputs.script }}
+          AS_USER_IN: ${{ inputs.as_user }}
         run: |
-          B64=$(printf '%s' "${{ inputs.cmd }}" | base64 -w0)
-          ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" -o SendEnv=-* 'bash -s' <<REMOTE
+          B64=$(printf '%s' "$CMD_IN" | base64 -w0)
+          ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
+            "B64='$B64' SCRIPT='$SCRIPT_IN' AS_USER='$AS_USER_IN'" 'bash -s' <<'REMOTE'
           set -e
           cd /opt/krypciokgate
           # samonaprawa zepsutego remote (CRLF doklejone przez poprzedni skrypt)
@@ -54,9 +59,7 @@ jobs:
           echo "--- diagnostyka ---"
           ls -la node_modules/mongodb/package.json node_modules/.package-lock.json 2>&1 || true
           echo "--- uruchamiam ---"
-          AS_USER='${{ inputs.as_user }}'
-          SCRIPT='${{ inputs.script }}'
-          B64='$B64'
+          export AS_USER SCRIPT
           if [ -n "$B64" ]; then
             printf '%s' "$B64" | base64 -d > /tmp/vps-cmd.sh
             echo "tryb: cmd ($(wc -c < /tmp/vps-cmd.sh) bajtow)"
