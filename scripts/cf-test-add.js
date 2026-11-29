@@ -13,7 +13,6 @@ const API = 'https://api.cloudflare.com/client/v4';
 	const domain = `probe${Date.now()}.sbs`;
 	const res = await axios.post(`${API}/zones`, {
 		name: domain,
-		jump_start: true,
 		account: { id: account },
 	}, { headers: h });
 	const z = res.data.result;

@@ -5118,7 +5118,8 @@ async function provisionZone(domain, account) {
 	if (existingDomains.data.result.length > 0) {
 		zoneId = existingDomains.data.result[0].id;
 	} else {
-		const body = { name: domain, jump_start: true };
+		// jump_start:true powoduje u tokenów API błąd 1118 (limit stref), więc tworzymy bez niego.
+		const body = { name: domain };
 		// Tokeny API nie mają kontekstu konta — trzeba je wskazać jawnie.
 		if (isCloudflareToken(account?.key)) {
 			const accId = await getCloudflareAccountId(account);
