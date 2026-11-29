@@ -5144,7 +5144,8 @@ async function freeZoneSlots(account, url, body, headers) {
 	if (!victims.length) victims = candidates.filter((z) => Date.now() - age(z) > 2 * 60 * 60 * 1000);
 	if (!victims.length) victims = candidates;
 
-	// Limit CF to ~10 nieaktywowanych stref — zwalniamy zapas na kilka kolejnych domen.
+	// Limit CF to 10 nieaktywowanych stref. Poniżej 8 nie ma czego zwalniać (to limit zapytań, nie miejsc).
+	if (zones.filter((z) => ["pending", "initializing"].includes(z.status)).length < 8) return;
 	const need = Math.max(3, zones.length - 5);
 	for (const zone of victims.slice(0, need)) {
 		try {
@@ -5182,14 +5183,13 @@ async function provisionZone(domain, account) {
 				headers,
 			}
 		).catch(async (err) => {
-			// 1118 = brak slotów stref, 429 = limit zapytań. Zwolnij miejsce i poczekaj.
+			// 1118 = brak slotów stref — najpierw zwolnij. Potem (i przy 429) czekaj na limit.
 			if (!isRetryableCloudflareError(err)) throw err;
-			if (err.response?.data?.errors?.[0]?.code === 1118) {
-				await freeZoneSlots(account, url, body, headers);
-			}
+			await freeZoneSlots(account, url, body, headers);
 			let last = err;
-			for (let attempt = 0; attempt < 8; attempt += 1) {
-				await new Promise((r) => setTimeout(r, 15000));
+			// Okno limitu CF to 5 min — czekamy do 10 min, aż slot się zwolni.
+			for (let attempt = 0; attempt < 20; attempt += 1) {
+				await new Promise((r) => setTimeout(r, 30000));
 				try {
 					return await axios.post(url, body, { headers });
 				} catch (retryErr) {
