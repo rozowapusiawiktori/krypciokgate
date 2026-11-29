@@ -518,6 +518,25 @@ async function getHeadersForZone(zoneId) {
 	return getCloudflareHeaders(await getAccountForZone(zoneId));
 }
 
+// ID konta CF dla danego zestawu danych logowania (cache w botconfig).
+// Potrzebne, gdy konto używa tokenu API — tworzenie strefy wymaga podania konta.
+async function getCloudflareAccountId(account) {
+	if (!account) return null;
+	const cacheKey = `cf_account_id_${account.email}`;
+	const cached = await getBotConfig(cacheKey);
+	if (cached) return cached;
+	try {
+		const res = await axios.get(`${CONFIG.CLOUDFLARE.API_URL}/accounts`, {
+			headers: getCloudflareHeaders(account),
+		});
+		const id = res.data?.result?.[0]?.id || null;
+		if (id) await setBotConfig(cacheKey, id).catch(() => {});
+		return id;
+	} catch (err) {
+		return null;
+	}
+}
+
 // Szuka strefy — najpierw na koncie przypisanym do strefy, potem na aktywnym, na końcu na reszcie.
 async function findZoneAcrossAccounts(domain, preferred) {
 	const accounts = await loadCloudflareAccounts();
@@ -5099,11 +5118,14 @@ async function provisionZone(domain, account) {
 	if (existingDomains.data.result.length > 0) {
 		zoneId = existingDomains.data.result[0].id;
 	} else {
+		const body = { name: domain, jump_start: true };
+		// Tokeny API nie mają kontekstu konta — trzeba je wskazać jawnie.
+		if (isCloudflareToken(account?.key)) {
+			const accId = await getCloudflareAccountId(account);
+			if (accId) body.account = { id: accId };
+		}
 		const response = await axios.post(
-			`${CLOUDFLARE_API_URL}/zones`, {
-				name: domain,
-				jump_start: true
-			}, {
+			`${CLOUDFLARE_API_URL}/zones`, body, {
 				headers,
 			}
 		);
