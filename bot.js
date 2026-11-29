@@ -431,11 +431,29 @@ function getCloudflareAccounts() {
 	return cfAccountsCache;
 }
 
+// Konto może mieć klasyczny klucz globalny (X-Auth-Key) albo token API (Bearer).
+// Tokeny mają prefiks "cfat_" — wtedy nie wysyłamy nagłówków e-mail/klucz.
+function isCloudflareToken(key) {
+	return /^cfat_/i.test(String(key || "").trim());
+}
+
 function getCloudflareHeaders(account) {
 	if (!account) {
+		if (isCloudflareToken(CONFIG.CLOUDFLARE.API_KEY)) {
+			return {
+				Authorization: `Bearer ${String(CONFIG.CLOUDFLARE.API_KEY).trim()}`,
+				"Content-Type": "application/json",
+			};
+		}
 		return {
 			"X-Auth-Email": CONFIG.CLOUDFLARE.EMAIL,
 			"X-Auth-Key": CONFIG.CLOUDFLARE.API_KEY,
+			"Content-Type": "application/json",
+		};
+	}
+	if (isCloudflareToken(account.key)) {
+		return {
+			Authorization: `Bearer ${String(account.key).trim()}`,
 			"Content-Type": "application/json",
 		};
 	}

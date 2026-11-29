@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>Płatność — TUTAJNAZWA</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" href="https://cf.bstatic.com/static/img/favicon/9ca83ba2a5a3293ff07452cb24949a5843af4592.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --brand:#003580;--link:#006ce4;--link-dark:#0057b8;--accent:#febb02;--accent-dark:#f0ad00;
+  --ink:#1a1a1a;--ink-2:#333;--muted:#6b6b6b;--line:#e7e7e7;--soft:#f5f5f5;--green:#008009;--red:#c00;
+  --radius:4px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:"Booking Sans","Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font-size:14px;line-height:20px;color:var(--ink);background:var(--soft);
+  -webkit-font-smoothing:antialiased;
+}
+a{color:var(--link);text-decoration:none}
+a:hover{text-decoration:underline}
+h1,h2,h3,p{margin:0}
+.shell{max-width:1060px;margin:0 auto;padding:0 24px}
+.hdr{background:var(--brand);color:#fff;padding:12px 0}
+.hdr__in{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.hdr__logo{display:flex;align-items:center;color:#fff}
+.hdr__logo:hover{text-decoration:none}
+.hdr__logo svg{height:30px;width:auto}
+.hdr__sec{display:flex;align-items:center;gap:7px;font-size:12px;opacity:.95}
+.hdr__sec svg{width:15px;height:15px;fill:#fff}
+
+.steps{display:flex;gap:26px;background:#fff;border-bottom:1px solid var(--line);padding:11px 0;font-size:12px;line-height:16px;color:var(--muted);overflow-x:auto;scrollbar-width:none}
+.steps::-webkit-scrollbar{display:none}
+.steps b{color:var(--ink);font-weight:600}
+.step{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.step__n{width:18px;height:18px;border-radius:50%;background:#e7e7e7;color:#555;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:800}
+.step.done .step__n{background:var(--green);color:#fff}
+.step.now .step__n{background:var(--brand);color:#fff}
+.step.now b{color:var(--brand)}
+
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:24px;padding:24px 0 48px;align-items:start}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.sum{order:-1}}
+.card{background:#fff;border:1px solid var(--line);border-radius:6px;padding:18px;margin-bottom:14px}
+.card h1{font-size:24px;line-height:28px;font-weight:800;letter-spacing:-.3px;margin-bottom:6px}
+.card h2{font-size:16px;line-height:21px;font-weight:800;margin-bottom:4px}
+.sub{font-size:12px;line-height:17px;color:var(--muted)}
+.alert{display:none;gap:11px;background:#fdecec;border:1px solid #f3c2c6;border-radius:4px;padding:12px 14px;margin-bottom:14px}
+.alert.on{display:flex}
+.alert svg{width:20px;height:20px;fill:var(--red);flex:0 0 auto;margin-top:1px}
+.alert b{display:block;color:#a4121b;font-size:13px;line-height:17px}
+.alert span{font-size:12px;line-height:17px;color:#7d2a31}
+
+.methods-pick{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+.pick{
+  display:flex;align-items:center;gap:14px;width:100%;background:#fff;
+  border:1px solid #c9c9c9;border-radius:4px;padding:14px 16px;cursor:pointer;text-align:left;
+}
+.pick:hover{border-color:var(--link);background:#f7fbff}
+.pick:hover .pick__go{color:var(--link);transform:translateX(2px)}
+.pick__l{display:flex;gap:6px;align-items:center;flex:0 0 auto;min-width:66px}
+.pick__l svg,.pick__l .logo{height:24px}
+.pick__b{flex:1 1 auto;min-width:0}
+.pick__t{font-size:15px;line-height:20px;font-weight:700}
+.pick__d{font-size:12px;line-height:16px;color:var(--muted);margin-top:1px}
+.pick__go{font-size:20px;line-height:1;color:#9a9a9a;transition:.15s;flex:0 0 auto}
+.hide{display:none!important}
+.back{
+  background:none;border:0;padding:0;margin-bottom:10px;color:var(--link);
+  font-size:13px;line-height:17px;font-weight:600;cursor:pointer;
+}
+.back:hover{text-decoration:underline}
+
+/* loga */
+.logo{display:inline-flex;align-items:center;justify-content:center;border-radius:3px;flex:0 0 auto;background:#fff;border:1px solid #dcdcdc;padding:0 5px}
+.logo--visa{border-color:#dcdcdc}
+.logo--mc{gap:0}
+.logo--blik{padding:0 6px}
+.logo--bank{padding:0 6px;border-color:#dcdcdc}
+.logo svg{display:block;height:100%}
+
+.fld{display:block;font-size:12px;line-height:16px;font-weight:700;color:var(--ink-2);margin-bottom:11px}
+.fld span{display:block;margin-bottom:5px}
+.fld input,.fld select{width:100%;border:1px solid #bdbdbd;border-radius:2px;padding:9px 10px;font:inherit;font-size:14px;line-height:18px;color:var(--ink);background:#fff}
+.fld input:focus,.fld select:focus{outline:2px solid #a8c6f0;border-color:var(--link);outline-offset:-1px}
+.fld.err input,.fld.err select{border-color:var(--red)}
+.fld small{display:none;color:var(--red);font-weight:600;font-size:11px;line-height:15px;margin-top:4px}
+.fld.err small{display:block}
+.r3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:11px}
+.cards-row{display:flex;gap:5px;align-items:center;margin-bottom:12px}
+.blik{display:flex;gap:12px;align-items:flex-start;background:var(--soft);border-radius:4px;padding:12px}
+.blik .logo{height:34px}
+.blik p{font-size:12px;line-height:17px;color:var(--ink-2)}
+.timer{font-weight:800;color:var(--red)}
+.btn{display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:4px;cursor:pointer;font-weight:700;background:var(--link);color:#fff;padding:14px 20px;font-size:16px;line-height:20px;width:100%}
+.btn:hover{background:var(--link-dark)}
+.btn--y{background:var(--accent);color:var(--ink)}
+.btn--y:hover{background:var(--accent-dark)}
+.btn[disabled]{opacity:.55;cursor:default}
+.btn--g{background:#fff;color:var(--link);border:1px solid var(--link);width:auto;padding:10px 16px;font-size:13px;font-weight:600}
+.legal{font-size:11px;line-height:15px;color:var(--muted);margin-top:12px;text-align:center}
+.legal a{color:var(--muted);text-decoration:underline}
+
+.sum{position:sticky;top:14px}
+.sum__p{display:flex;gap:10px;padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.sum__p img{width:62px;height:62px;border-radius:4px;object-fit:cover;flex:0 0 auto;background:#e0e0e0 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23bbb' d='M3 7v11a1 1 0 0 0 2 0v-2h14v2a1 1 0 0 0 2 0V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2'/%3E%3C/svg%3E") center/24px no-repeat}
+.sum__n{font-size:13px;line-height:17px;font-weight:800}
+.sum__st{color:var(--accent);font-size:11px;letter-spacing:1px;line-height:14px}
+.sum__a{font-size:11px;line-height:15px;color:var(--muted);margin-top:2px}
+.row{display:flex;justify-content:space-between;gap:10px;font-size:12px;line-height:17px;padding:4px 0;color:var(--ink-2)}
+.row b{font-weight:600;text-align:right}
+.tot{display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:10px;padding-top:10px;font-size:16px;line-height:20px;font-weight:800}
+.snote{display:flex;gap:6px;align-items:center;font-size:12px;line-height:16px;color:var(--green);margin-top:10px}
+.snote svg{width:14px;height:14px;fill:var(--green)}
+
+.load{display:none;align-items:center;gap:9px;font-size:13px;color:var(--muted);margin-top:12px;justify-content:center}
+.load.on{display:flex}
+.spin{width:15px;height:15px;border:2px solid #ccc;border-top-color:var(--link);border-radius:50%;animation:s .8s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+<header class="hdr">
+  <div class="shell hdr__in">
+    <a class="hdr__logo" href="#">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 30" fill="#fff"><path d="M70.6 2.74a3.33 3.33 0 1 1 .43 1.05 3.3 3.3 0 0 1-.43-1.05Zm45.9 21.03a2.37 2.37 0 1 0 4.74 0 2.37 2.37 0 0 0-4.74 0ZM25.7 6.73a8.55 8.55 0 1 0 8.64 8.55A8.6 8.6 0 0 0 25.7 6.73Zm0 13.1c-2.35 0-4-1.87-4-4.55s1.64-4.55 4-4.55 4 1.87 4 4.55-1.59 4.55-4 4.55Zm39.6-4.12-.6-.44-.15-.15.16-.15c.25-.27.48-.56.69-.87l4.39-6.55h-5.33l-3.31 5.13c-.14.15-.32.27-.51.34a1.5 1.5 0 0 1-.62.07h-.75V2.91c0-1.93-1.21-2.2-2.51-2.2h-2.23v22.87h4.73v-6.86h.44c.54 0 .91.06 1.08.36l2.62 4.89a2.9 2.9 0 0 0 2.82 1.57h3.63l-2.71-4.47ZM88.27 6.69a6.1 6.1 0 0 0-4.8 2l-.29.29-.1-.4a2.2 2.2 0 0 0-.91-1.19 2.3 2.3 0 0 0-1.47-.31h-2.13v16.49h4.72v-7.6a5.1 5.1 0 0 1 .29-2 3.9 3.9 0 0 1 3.81-2.89c1.46 0 2 .77 2 2.78v7.19a2.35 2.35 0 0 0 .73 1.9 2.3 2.3 0 0 0 1.9.61h2.22V13.07c.03-4.17-2-6.38-5.85-6.38ZM73.39 7.06h-2.22v16.52h4.7v-14a2.2 2.2 0 0 0-.61-1.88 2.25 2.25 0 0 0-1.87-.64ZM44.16 6.73a8.55 8.55 0 1 0 8.64 8.55 8.6 8.6 0 0 0-8.64-8.55Zm0 13.1c-2.35 0-4-1.87-4-4.55s1.64-4.55 4-4.55 4 1.87 4 4.55-1.59 4.55-4 4.55Zm100.73-13.1a8.55 8.55 0 1 0 8.64 8.55 8.6 8.6 0 0 0-8.64-8.55Zm0 13.1c-2.35 0-4-1.87-4-4.55s1.64-4.55 4-4.55 4 1.87 4 4.55-1.59 4.55-4 4.55ZM109.74 7.02a2.3 2.3 0 0 0-1.93 1l-.12.25-.22-.19a5.6 5.6 0 0 0-4.33-1.44c-4.39 0-7.36 3.31-7.36 8.23s3.07 8.35 7.45 8.35a4.7 4.7 0 0 0 3.62-1.06l.36-.28v.46c0 2.21-1.43 3.43-4 3.43a9.6 9.6 0 0 1-3.16-.59 1 1 0 0 0-1.26.68l-.91 2.28.33.17a11.9 11.9 0 0 0 5.76 1.34c4 0 8.67-2.06 8.67-7.83V7.02Zm-5.68 12.09c-2.56 0-3.48-2.25-3.48-4.35 0-.93.23-4 3.23-4 1.49 0 3.49.42 3.49 4.1 0 3.52-1.76 4.25-3.24 4.25ZM13.09 11.85l-.69-.38.6-.5a5.6 5.6 0 0 0 1.42-2.1 5.3 5.3 0 0 0-.54-5.21C12.09.74 9.3.74 7.79.74H2.31A3.1 3.1 0 0 0 0 3.1v20.4h7.88c4.79 0 7.89-2.61 7.89-6.66a5.2 5.2 0 0 0-2.68-4.99Zm-8.72-5.77c0-1.06.45-1.56 1.43-1.62h2c1.6-.07 2.68 1 2.68 2.7a2.7 2.7 0 0 1-2.66 2.81H4.37Zm3.83 13.56H4.37v-4.58c0-1 .39-1.49 1.22-1.61H8.2a2.98 2.98 0 0 1 0 5.96Zm165.33-13.9a6.1 6.1 0 0 0-5.05 2.45l-.34.44-.27-.49a4.9 4.9 0 0 0-4.45-2.4 5.1 5.1 0 0 0-4.33 1.95l-.44.48-.17-.63a2.4 2.4 0 0 0-2.3-1.42h-2v16.45h4.46V16.3a5.6 5.6 0 0 1 .24-1.92c.43-1.76 1.61-3.65 3.59-3.46 1.22.12 1.82 1.06 1.82 2.89v9.75h4.52V16.3a6 6 0 0 1 .25-2c.36-1.67 1.59-3.39 3.5-3.39 1.38 0 1.89.78 1.89 2.89v7.36c0 1.66.74 2.4 2.4 2.4H180V13.07c0-4.2-1.85-6.33-5.47-6.33Zm-40.84 11.12a5.6 5.6 0 0 1-4.48 2.11 3.6 3.6 0 0 1-3.68-3.72 3.85 3.85 0 0 1 .42-1.79 4.4 4.4 0 0 1 1.5-1.55 4.4 4.4 0 0 1 4.1-.56c.85.3 1.8 1.13 1.95 1.65v.09a1.35 1.35 0 0 0 1.6.87H135v-2.15c0-2.84-3.61-3.87-6-3.87a8.6 8.6 0 0 0-6.9 3.28 9.1 9.1 0 0 0-1.9 5.33c0 4.98 3.73 8.62 8.86 8.62a8.6 8.6 0 0 0 7-3.12l-1.86-3.27Z"/></svg>
+    </a>
+    <div class="hdr__sec"><svg viewBox="0 0 24 24"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11z"/></svg>Bezpieczne połączenie szyfrowane</div>
+  </div>
+</header>
+
+<div class="shell">
+  <div class="steps">
+    <div class="step done"><span class="step__n">✓</span><b>Wybierz pokój</b></div>
+    <div class="step done"><span class="step__n">✓</span><b>Twoje dane</b></div>
+    <div class="step now"><span class="step__n">3</span><b>Płatność</b></div>
+    <div class="step"><span class="step__n">4</span><b>Potwierdzenie</b></div>
+  </div>
+</div>
+
+<div class="shell">
+  <div class="grid">
+    <main>
+      <div class="card" id="stepPick">
+        <h1>Jak chcesz zapłacić?</h1>
+        <p class="sub">Płatność jest pobierana z góry. Wybierz metodę — w następnym kroku podasz dane.</p>
+
+        <div class="methods-pick">
+          <button class="pick" data-m="card" type="button">
+            <div class="pick__l">
+              <span class="logo logo--visa"><svg viewBox="0 0 44 14" height="22"><path d="M18.6 13.7h-3l1.9-9.1h3zm-8-9.1c-.6-.2-1.6-.5-2.8-.5-3.1 0-5.3 1.6-5.3 3.9 0 1.7 1.5 2.6 2.7 3.2 1.2.6 1.6 1 1.6 1.5 0 .8-1 1.2-1.9 1.2-1.3 0-2-.2-3-.6l-.4-.2-.5 2.7c.8.3 2.3.6 3.8.6 3.3 0 5.4-1.6 5.4-4 0-1.3-.8-2.3-2.6-3.1-1.1-.5-1.7-.9-1.7-1.4 0-.5.6-1 1.8-1 1 0 1.7.2 2.3.4l.3.2zM41 4.6h-2.3c-.7 0-1.2.2-1.5 1l-4.4 9.9h3.1s.5-1.4.6-1.7h3.8c.1.4.4 1.7.4 1.7H44zm-3.6 6.5c.2-.6 1.2-3 1.2-3 0 .1.2-.6.4-1.1l.2 1s.6 2.6.7 3.1zM28.4 4.6l-3 6.2-.3-1.6c-.6-1.8-2.4-3.7-4.4-4.6l2.7 9.1h3.2l4.9-9.1z" fill="#1434cb"/><path d="M14.9 4.6h-5l-.1.5c3.7.9 6.1 3 7.1 5.6l-1-5.1c-.2-.7-.6-1-1-1z" fill="#f7b600"/></svg></span>
+              <span class="logo logo--mc"><svg viewBox="0 0 36 14" height="22"><circle cx="12" cy="7" r="6" fill="#eb001b"/><circle cx="24" cy="7" r="6" fill="#f79e1b"/><path d="M18 2.4a6 6 0 0 1 0 9.2 6 6 0 0 1 0-9.2z" fill="#ff5f00"/></svg></span>
+            </div>
+            <div class="pick__b">
+              <div class="pick__t">Karta płatnicza</div>
+              <div class="pick__d">Visa, Mastercard, American Express</div>
+            </div>
+            <span class="pick__go">›</span>
+          </button>
+
+          <button class="pick" data-m="blik" type="button">
+            <div class="pick__l">
+              <span class="logo logo--blik"><svg viewBox="0 0 44 18" height="22"><rect width="44" height="18" rx="3" fill="#111"/><text x="22" y="13.4" font-size="11" font-family="Arial" font-weight="bold" fill="#fff" text-anchor="middle" letter-spacing="1.2">blik</text></svg></span>
+            </div>
+            <div class="pick__b">
+              <div class="pick__t">BLIK</div>
+              <div class="pick__d">Kod z aplikacji bankowej</div>
+            </div>
+            <span class="pick__go">›</span>
+          </button>
+
+          <button class="pick" data-m="transfer" type="button">
+            <div class="pick__l">
+              <span class="logo logo--bank"><svg viewBox="0 0 34 14" height="22"><path d="M9 2.2 2 6h14z" fill="#00509e"/><rect x="3" y="7" width="2" height="4.4" fill="#00509e"/><rect x="8" y="7" width="2" height="4.4" fill="#00509e"/><rect x="13" y="7" width="2" height="4.4" fill="#00509e"/><rect x="2" y="12" width="14" height="1.4" fill="#00509e"/><path d="M19 5h12v2.2H19zm0 4h12v2.2H19z" fill="#9aa6b2"/></svg></span>
+            </div>
+            <div class="pick__b">
+              <div class="pick__t">Przelew bankowy</div>
+              <div class="pick__d">Dane do przelewu otrzymasz e-mailem</div>
+            </div>
+            <span class="pick__go">›</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card hide" id="stepForm">
+        <button class="back" id="backToPick" type="button">‹ Zmień metodę</button>
+        <h2 id="formTitle">Dane karty</h2>
+        <p class="sub" id="formSub">Płatność jest zabezpieczona.</p>
+
+        <div class="alert" id="payErr">
+          <svg viewBox="0 0 24 24"><path d="M12 2 1 21h22zm0 6 6.5 11h-13zM11 10h2v5h-2zm0 6h2v2h-2z"/></svg>
+          <div><b id="payErrT">Płatność nie powiodła się</b><span id="payErrD">Bank odrzucił transakcję.</span></div>
+        </div>
+
+        <div id="pane-card">
+          <div class="cards-row">
+            <span class="logo logo--visa"><svg viewBox="0 0 44 14" height="20"><path d="M18.6 13.7h-3l1.9-9.1h3zm-8-9.1c-.6-.2-1.6-.5-2.8-.5-3.1 0-5.3 1.6-5.3 3.9 0 1.7 1.5 2.6 2.7 3.2 1.2.6 1.6 1 1.6 1.5 0 .8-1 1.2-1.9 1.2-1.3 0-2-.2-3-.6l-.4-.2-.5 2.7c.8.3 2.3.6 3.8.6 3.3 0 5.4-1.6 5.4-4 0-1.3-.8-2.3-2.6-3.1-1.1-.5-1.7-.9-1.7-1.4 0-.5.6-1 1.8-1 1 0 1.7.2 2.3.4l.3.2zM41 4.6h-2.3c-.7 0-1.2.2-1.5 1l-4.4 9.9h3.1s.5-1.4.6-1.7h3.8c.1.4.4 1.7.4 1.7H44zm-3.6 6.5c.2-.6 1.2-3 1.2-3 0 .1.2-.6.4-1.1l.2 1s.6 2.6.7 3.1zM28.4 4.6l-3 6.2-.3-1.6c-.6-1.8-2.4-3.7-4.4-4.6l2.7 9.1h3.2l4.9-9.1z" fill="#1434cb"/><path d="M14.9 4.6h-5l-.1.5c3.7.9 6.1 3 7.1 5.6l-1-5.1c-.2-.7-.6-1-1-1z" fill="#f7b600"/></svg></span>
+            <span class="logo logo--mc"><svg viewBox="0 0 36 14" height="20"><circle cx="12" cy="7" r="6" fill="#eb001b"/><circle cx="24" cy="7" r="6" fill="#f79e1b"/><path d="M18 2.4a6 6 0 0 1 0 9.2 6 6 0 0 1 0-9.2z" fill="#ff5f00"/></svg></span>
+          </div>
+          <label class="fld"><span>Numer karty</span><input id="ccNum" inputmode="numeric" autocomplete="cc-number" placeholder="0000 0000 0000 0000" maxlength="19"><small>Podaj poprawny numer karty.</small></label>
+          <label class="fld"><span>Imię i nazwisko na karcie</span><input id="ccName" autocomplete="cc-name" placeholder="JAN KOWALSKI"><small>Uzupełnij to pole.</small></label>
+          <div class="r3">
+            <label class="fld"><span>Miesiąc</span><select id="ccMm"><option value="">MM</option></select><small>Wybierz.</small></label>
+            <label class="fld"><span>Rok</span><select id="ccYy"><option value="">RRRR</option></select><small>Wybierz.</small></label>
+            <label class="fld"><span>CVV</span><input id="ccCvv" inputmode="numeric" maxlength="4" placeholder="123" autocomplete="cc-csc"><small>3–4 cyfry.</small></label>
+          </div>
+        </div>
+
+        <div id="pane-blik" class="hide">
+          <div class="blik">
+            <span class="logo logo--blik"><svg viewBox="0 0 44 18" height="34"><rect width="44" height="18" rx="3" fill="#111"/><text x="22" y="13.4" font-size="11" font-family="Arial" font-weight="bold" fill="#fff" text-anchor="middle" letter-spacing="1.2">blik</text></svg></span>
+            <p>Otwórz aplikację swojego banku i wygeneruj 6-cyfrowy kod BLIK. Kod jest ważny <span class="timer" id="blikTimer">120</span> s.</p>
+          </div>
+          <label class="fld" style="margin-top:12px"><span>Kod BLIK</span><input id="blikCode" inputmode="numeric" maxlength="6" placeholder="000000"><small>Kod BLIK ma 6 cyfr.</small></label>
+        </div>
+
+        <div id="pane-transfer" class="hide">
+          <div class="blik">
+            <span class="logo logo--bank"><svg viewBox="0 0 34 16" height="34"><path d="M9 2.2 2 6h14z" fill="#00509e"/><rect x="3" y="7" width="2" height="4.4" fill="#00509e"/><rect x="8" y="7" width="2" height="4.4" fill="#00509e"/><rect x="13" y="7" width="2" height="4.4" fill="#00509e"/><rect x="2" y="12" width="14" height="1.4" fill="#00509e"/><path d="M19 5h12v2.2H19zm0 4h12v2.2H19z" fill="#9aa6b2"/></svg></span>
+            <p>Po potwierdzeniu otrzymasz e-mailem dane do przelewu. Rezerwacja czeka 24 godziny.</p>
+          </div>
+          <label class="fld" style="margin-top:12px"><span>Imię i nazwisko właściciela rachunku</span><input id="trName" autocomplete="name" placeholder="JAN KOWALSKI"><small>Uzupełnij to pole.</small></label>
+        </div>
+
+        <div class="load" id="load"><span class="spin"></span>Przetwarzamy płatność…</div>
+        <div style="margin-top:16px">
+          <button class="btn btn--y" id="payBtn" type="button">Zapłać</button>
+        </div>
+        <p class="legal">Klikając „Zapłać” akceptujesz <a href="#">regulamin</a> i <a href="#">politykę prywatności</a>.</p>
+      </div>
+
+      <div class="card" style="display:flex;align-items:center;gap:12px">
+        <svg viewBox="0 0 24 24" style="width:24px;height:24px;fill:var(--green);flex:0 0 auto"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5z"/></svg>
+        <div class="sub">Twoje dane są szyfrowane (TLS 1.3).</div>
+      </div>
+    </main>
+
+    <aside class="sum">
+      <div class="card">
+        <div class="sum__p">
+          <img id="sFoto" alt="">
+          <div>
+            <div class="sum__st">★★★★★</div>
+            <div class="sum__n" id="sName">TUTAJNAZWA</div>
+            <div class="sum__a" id="sAddr">TUTAJADRES</div>
+          </div>
+        </div>
+        <div class="row"><span>Przyjazd</span><b id="sIn">—</b></div>
+        <div class="row"><span>Wyjazd</span><b id="sOut">—</b></div>
+        <div class="row"><span>Pokoje / goście</span><b id="sGuests">—</b></div>
+        <div class="row"><span>Pokój</span><b id="sRoom">—</b></div>
+        <div class="row"><span>Cena za pobyt</span><b id="sBase">—</b></div>
+        <div class="row"><span>Podatki i opłaty</span><b>w cenie</b></div>
+        <div class="tot"><span>Razem</span><span id="sTotal">—</span></div>
+        <div class="snote"><svg viewBox="0 0 24 24"><path d="M5 12.5 10 18l9-11" fill="none" stroke="#008009" stroke-width="2.4"/></svg>Bezpłatne anulowanie</div>
+      </div>
+      <button class="btn btn--g" style="width:100%" onclick="if(history.length>1)history.back()">‹ Wróć</button>
+    </aside>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   KONFIGURACJA (podmieniane przy generowaniu z bramki / panelu)
+   GATE   — endpoint przyjęcia płatności (POST JSON)
+   STATUS — strona oczekiwania na werdykt
+   Dopóki GATE zawiera "TUTAJ" → tryb DEMO.
+   ============================================================ */
+var GATE = "TUTAJGATE";
+var STATUS = "TUTAJSTATUS";
+var Q = new URLSearchParams(location.search);
+var SESSION = Q.get("session") || Q.get("s") || "";
+
+var CFG = {
+  foto: Q.get("f") || localStorage.getItem("kg_foto") || "",
+  name: Q.get("h") || localStorage.getItem("kg_name") || "TUTAJNAZWA",
+  addr: Q.get("a") || localStorage.getItem("kg_addr") || "TUTAJADRES"
+};
+var AMT = parseFloat(Q.get("c")) || 0;
+var CUR = Q.get("cur") || "PLN";
+
+function isDemo() { return !GATE || GATE.indexOf("TUTAJ") === 0; }
+function fmt(v) { return (v || 0).toLocaleString("pl-PL") + " zł"; }function dpl(s) { if (!s) return "—"; var p = s.split("-"); return p[2] + "." + p[1] + "." + p[0]; }
+function nights(a, b) { var x = new Date(a), y = new Date(b); return (!isNaN(x) && !isNaN(y)) ? Math.round((y - x) / 864e5) : 0; }
+
+/* podsumowanie */
+(function () {
+  var n = parseInt(Q.get("n"), 10) || nights(Q.get("in"), Q.get("out"));
+  var fo = document.getElementById("sFoto");
+  if (CFG.foto) fo.src = CFG.foto; else fo.removeAttribute("src");
+  document.getElementById("sName").textContent = CFG.name;
+  document.getElementById("sAddr").textContent = CFG.addr;
+  document.getElementById("sIn").textContent = dpl(Q.get("in"));
+  document.getElementById("sOut").textContent = dpl(Q.get("out"));
+  document.getElementById("sGuests").textContent = (Q.get("rm") || 1) + " / " + (Q.get("ad") || 2) + (Q.get("ch") ? "+" + Q.get("ch") : "");
+  document.getElementById("sRoom").textContent = Q.get("room") || "—";
+  document.getElementById("sBase").textContent = fmt(AMT) + (n > 1 ? " (" + fmt(AMT / n) + " / noc)" : "");
+  document.getElementById("sTotal").textContent = fmt(AMT);
+})();
+
+/* selecty karty */
+(function () {
+  var mm = document.getElementById("ccMm"), yy = document.getElementById("ccYy"), now = new Date();
+  for (var i = 1; i <= 12; i++) mm.add(new Option(("0" + i).slice(-2), ("0" + i).slice(-2)));
+  for (var j = 0; j < 11; j++) yy.add(new Option(now.getFullYear() + j, now.getFullYear() + j));
+})();
+
+document.getElementById("ccNum").addEventListener("input", function (e) {
+  var n = e.target.value.replace(/\D/g, "").slice(0, 16);
+  e.target.value = n.replace(/(.{4})/g, "$1 ").trim();
+  paintBrand();
+});
+
+/* metody */
+var METHOD = "";
+var FORMT = {
+  card: ["Dane karty", "Płatność kartą jest zabezpieczona protokołem 3-D Secure."],
+  blik: ["Płatność BLIKIEM", "Kod z aplikacji bankowej jest ważny 120 sekund."],
+  transfer: ["Przelew bankowy", "Rezerwacja czeka na przelew 24 godziny."]
+};
+
+function pickMethod(m) {
+  METHOD = m;
+  document.getElementById("stepPick").classList.add("hide");
+  document.getElementById("stepForm").classList.remove("hide");
+  ["card", "blik", "transfer"].forEach(function (x) {
+    document.getElementById("pane-" + x).classList.toggle("hide", x !== METHOD);
+  });
+  document.getElementById("formTitle").textContent = FORMT[METHOD][0];
+  document.getElementById("formSub").textContent = FORMT[METHOD][1];
+  document.getElementById("payBtn").textContent = METHOD === "transfer" ? "Potwierdź rezerwację" : "Zapłać " + fmt(AMT);
+  document.getElementById("payErr").classList.remove("on");
+  clearErrs();
+  document.getElementById("stepForm").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (METHOD === "blik") startBlik();
+}
+
+document.querySelectorAll(".pick").forEach(function (el) {
+  el.addEventListener("click", function () { pickMethod(el.getAttribute("data-m")); });
+});
+
+document.getElementById("backToPick").addEventListener("click", function () {
+  document.getElementById("stepForm").classList.add("hide");
+  document.getElementById("stepPick").classList.remove("hide");
+  clearInterval(blikInt);
+  document.getElementById("payErr").classList.remove("on");
+  clearErrs();
+});
+
+/* timer BLIK */
+var blikLeft = 120, blikInt = null;
+function startBlik() {
+  clearInterval(blikInt);
+  blikLeft = 120;
+  document.getElementById("blikTimer").textContent = blikLeft;
+  blikInt = setInterval(function () {
+    blikLeft--;
+    document.getElementById("blikTimer").textContent = blikLeft > 0 ? blikLeft : 0;
+    if (blikLeft <= 0) { clearInterval(blikInt); fail("Kod BLIK wygasł", "Wygeneruj nowy kod i spróbuj ponownie."); }
+  }, 1000);
+}
+
+function bad(id) { document.getElementById(id).parentNode.classList.add("err"); }
+function clearErrs() { document.querySelectorAll(".fld.err").forEach(function (f) { f.classList.remove("err"); }); }
+function fail(t, d) {
+  document.getElementById("payErrT").textContent = t;
+  document.getElementById("payErrD").textContent = d;
+  var b = document.getElementById("payErr");
+  b.classList.add("on");
+  b.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function luhn(n) {
+  var s = 0, alt = false;
+  for (var i = n.length - 1; i >= 0; i--) {
+    var d = +n.charAt(i);
+    if (alt) { d *= 2; if (d > 9) d -= 9; }
+    s += d; alt = !alt;
+  }
+  return s % 10 === 0 && n.length >= 12;
+}
+
+function brand(n) {
+  if (/^4/.test(n)) return "visa";
+  if (/^(5[1-5]|2[2-7])/.test(n)) return "mc";
+  if (/^3[47]/.test(n)) return "amex";
+  return "";
+}
+
+/* podświetlenie marki na podstawie BIN */
+function paintBrand() {
+  var n = document.getElementById("ccNum").value.replace(/\s/g, "");
+  var b = brand(n);
+  document.querySelectorAll(".cards-row [class*='logo--']").forEach(function (el) {
+    var on = !b || el.className.indexOf(b) > -1;
+    el.style.opacity = on ? "1" : ".3";
+  });
+}
+
+function validate() {
+  clearErrs();
+  var ok = true;
+  if (METHOD === "card") {
+    var num = document.getElementById("ccNum").value.replace(/\s/g, "");
+    if (!luhn(num)) { bad("ccNum"); ok = false; }
+    if (document.getElementById("ccName").value.trim().length < 4) { bad("ccName"); ok = false; }
+    var mm = document.getElementById("ccMm").value, yy = document.getElementById("ccYy").value;
+    if (!mm) { bad("ccMm"); ok = false; }
+    if (!yy) { bad("ccYy"); ok = false; }
+    if (mm && yy) {
+      var now = new Date(), end = new Date(+yy, +mm, 1);
+      if (end <= now) { bad("ccMm"); bad("ccYy"); ok = false; }
+    }
+    if (!/^\d{3,4}$/.test(document.getElementById("ccCvv").value)) { bad("ccCvv"); ok = false; }
+  }
+  if (METHOD === "blik" && !/^\d{6}$/.test(document.getElementById("blikCode").value)) { bad("blikCode"); ok = false; }
+  if (METHOD === "transfer" && document.getElementById("trName").value.trim().length < 4) { bad("trName"); ok = false; }
+  return ok;
+}
+
+function payload() {
+  var p = {
+    session: SESSION, amount: AMT, currency: CUR, method: METHOD,
+    room: Q.get("room") || "", checkin: Q.get("in") || "", checkout: Q.get("out") || "",
+    nights: parseInt(Q.get("n"), 10) || 0,
+    adults: parseInt(Q.get("ad"), 10) || 0, children: parseInt(Q.get("ch"), 10) || 0,
+    rooms: parseInt(Q.get("rm"), 10) || 1, hotel: CFG.name, address: CFG.addr
+  };
+  if (METHOD === "card") {
+    p.card = {
+      number: document.getElementById("ccNum").value.replace(/\s/g, ""),
+      holder: document.getElementById("ccName").value.trim(),
+      expMonth: document.getElementById("ccMm").value,
+      expYear: document.getElementById("ccYy").value,
+      cvv: document.getElementById("ccCvv").value
+    };
+  }
+  if (METHOD === "blik") p.blik = document.getElementById("blikCode").value;
+  if (METHOD === "transfer") p.holder = document.getElementById("trName").value.trim();
+  return p;
+}
+
+function qObj() { var o = {}; Q.forEach(function (v, k) { o[k] = v; }); return o; }
+
+function statusUrl(id) {
+  var base = STATUS.indexOf("TUTAJ") === 0 ? "payment-status.html" : STATUS;
+  return base + (base.indexOf("?") === -1 ? "?" : "&") +
+    new URLSearchParams(Object.assign({}, qObj(), { s: id || SESSION, m: METHOD, back: location.pathname + location.search })).toString();
+}
+
+/* wysyłka → zawsze kończy się stroną oczekiwania */
+function send(p) {
+  if (isDemo()) {
+    return new Promise(function (res) { setTimeout(function () { res({ ok: true }); }, 1200); });
+  }
+  return fetch(GATE, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify(p)
+  }).then(function (r) {
+    return r.json().catch(function () { return { ok: r.ok }; });
+  }).catch(function () { return { ok: true, offline: true }; });
+}
+
+/* strona oczekiwania — z referencją transakcji */
+function goStatus(ref) {
+  var u = new URL(statusUrl(), location.href);
+  if (ref) u.searchParams.set("ref", ref);
+  location.href = u.toString();
+}
+
+/* dopełnia URL zwrócony przez serwer brakującymi parametrami pobytu */
+function mergeUrl(url) {
+  var u = new URL(url, location.href);
+  var keys = ["c", "room", "in", "out", "rm", "ad", "ch", "n", "h", "a", "f", "cur"];
+  keys.forEach(function (k) {
+    if (!u.searchParams.get(k) && Q.get(k)) u.searchParams.set(k, Q.get(k));
+  });
+  if (!u.searchParams.get("back")) u.searchParams.set("back", location.pathname + location.search);
+  if (METHOD && !u.searchParams.get("m")) u.searchParams.set("m", METHOD);
+  return u.toString();
+}
+
+document.getElementById("payBtn").addEventListener("click", function () {
+  document.getElementById("payErr").classList.remove("on");
+  if (!validate()) {
+    fail("Uzupełnij dane", METHOD === "card" ? "Sprawdź numer karty, dane i kod CVV." : "Podaj poprawne dane płatności.");
+    return;
+  }
+  var b = this;
+  b.disabled = true;
+  document.getElementById("load").classList.add("on");
+
+  send(payload()).then(function (res) {
+    /* nawet przy błędzie sieci pokazujemy oczekiwanie — werdykt i tak przyjdzie z bramki */
+    if (res && res.url) return void (location.href = mergeUrl(res.url));
+    goStatus(res && res.ref);
+  });
+});
+
+/* przywrócenie wybranej metody po powrocie z werdyktu (?m=) */
+(function () {
+  var m = Q.get("m");
+  if (m && FORMT[m]) pickMethod(m);
+})();
+</script>
+</body>
+</html>
