@@ -94,6 +94,12 @@ const CONFIG = {
 		EMAIL: process.env.CLOUDFLARE_EMAIL || "",
 		TUNNEL_HOST: process.env.CLOUDFLARE_TUNNEL_HOST || "",
 		TUNNEL_ID: process.env.CLOUDFLARE_TUNNEL_ID || "",
+		// Pula kont Cloudflare do rotacji: "email:api_key,email2:api_key2"
+		ACCOUNTS: process.env.CLOUDFLARE_ACCOUNTS || "",
+		// Opcjonalna pula domen publicznych: "domena1.pl,domena2.pl" — rotacja przełącza też domenę
+		PUBLIC_DOMAINS: process.env.CLOUDFLARE_PUBLIC_DOMAINS || "",
+		// Co ile dni przełączamy aktywne konto
+		ROTATE_DAYS: parseInt(process.env.CLOUDFLARE_ROTATE_DAYS || "3", 10),
 		API_URL: "https://api.cloudflare.com/client/v4"
 	},
 	URLS: {
@@ -338,32 +344,247 @@ function gatewayAccessLog(req) {
 
 const axios = require("axios");
 
-function getCloudflareHeaders() {
+// ── Pula kont Cloudflare z rotacją co N dni ──
+// Format CLOUDFLARE_ACCOUNTS: "email1:key1,email2:key2" — każde konto osobno.
+// Pojedyncze CLOUDFLARE_EMAIL/API_KEY działa jak pula z jednym kontem.
+function parseCloudflareAccounts() {
+	const raw = String(CONFIG.CLOUDFLARE.ACCOUNTS || "").trim();
+	const list = [];
+	for (const part of raw.split(",")) {
+		const item = part.trim();
+		if (!item) continue;
+		const idx = item.indexOf(":");
+		if (idx < 1) continue;
+		const email = item.slice(0, idx).trim();
+		const key = item.slice(idx + 1).trim();
+		if (email && key) list.push({ email, key });
+	}
+	if (!list.length && CONFIG.CLOUDFLARE.EMAIL && CONFIG.CLOUDFLARE.API_KEY) {
+		list.push({ email: CONFIG.CLOUDFLARE.EMAIL, key: CONFIG.CLOUDFLARE.API_KEY });
+	}
+	return list;
+}
+
+function getCloudflareAccounts() {
+	return parseCloudflareAccounts();
+}
+
+function getCloudflareHeaders(account) {
+	if (!account) {
+		return {
+			"X-Auth-Email": CONFIG.CLOUDFLARE.EMAIL,
+			"X-Auth-Key": CONFIG.CLOUDFLARE.API_KEY,
+			"Content-Type": "application/json",
+		};
+	}
 	return {
-		"X-Auth-Email": CONFIG.CLOUDFLARE.EMAIL,
-		"X-Auth-Key": CONFIG.CLOUDFLARE.API_KEY,
+		"X-Auth-Email": account.email,
+		"X-Auth-Key": account.key,
 		"Content-Type": "application/json",
 	};
 }
 
-async function getCloudflareZoneId(domain) {
-	if (!CONFIG.CLOUDFLARE.API_KEY || !CONFIG.CLOUDFLARE.EMAIL) return null;
-	try {
-		const response = await axios.get(`${CONFIG.CLOUDFLARE.API_URL}/zones?name=${domain}`, {
-			headers: getCloudflareHeaders(),
-		});
-		if (response.data.result?.length > 0) {
-			return response.data.result[0].id;
+// Którym kontem aktualnie pracujemy. Co ROTATE_DAYS dni przeskakuje na następne,
+// żeby darmowe konta nie zdążyły nazbierać banów.
+async function getActiveCloudflareAccount() {
+	const accounts = getCloudflareAccounts();
+	if (!accounts.length) return null;
+	if (accounts.length === 1) return accounts[0];
+
+	const rotateDays = Math.max(1, CONFIG.CLOUDFLARE.ROTATE_DAYS || 3);
+	const rotateMs = rotateDays * 24 * 60 * 60 * 1000;
+
+	let index = parseInt(await getBotConfig("cf_account_index", "0"), 10);
+	if (!Number.isInteger(index) || index < 0 || index >= accounts.length) index = 0;
+
+	const lastSwitch = parseInt(await getBotConfig("cf_account_switched_at", "0"), 10) || 0;
+	if (lastSwitch && Date.now() - lastSwitch < rotateMs) {
+		return accounts[index];
+	}
+
+	// Czas minął (albo pierwsze uruchomienie) — przechodzimy na kolejne konto.
+	const nextIndex = lastSwitch ? (index + 1) % accounts.length : index;
+	await setBotConfig("cf_account_index", String(nextIndex));
+	await setBotConfig("cf_account_switched_at", String(Date.now()));
+	console.log(`[Cloudflare] Rotacja konta → #${nextIndex + 1}/${accounts.length} (${accounts[nextIndex].email})`);
+	return accounts[nextIndex];
+}
+
+// Konto przypisane do strefy — żeby później móc ją usunąć/pobrać NS tym samym kontem.
+function cfZoneAccountKey(zoneId) {
+	return `cf_zone_account_${zoneId}`;
+}
+
+async function bindZoneAccount(zoneId, account) {
+	const acc = account || await getActiveCloudflareAccount();
+	if (!acc) return;
+	await setBotConfig(cfZoneAccountKey(zoneId), acc.email).catch(() => {});
+}
+
+async function getAccountForZone(zoneId) {
+	const accounts = getCloudflareAccounts();
+	if (!accounts.length) return null;
+	if (zoneId) {
+		const stored = await getBotConfig(cfZoneAccountKey(zoneId));
+		if (stored) {
+			const match = accounts.find((a) => a.email === stored);
+			if (match) return match;
 		}
-	} catch (err) {
-		console.error(`[Cloudflare] Nie znaleziono strefy ${domain}:`, err.response?.data || err.message);
+	}
+	return getActiveCloudflareAccount();
+}
+
+async function getHeadersForZone(zoneId) {
+	return getCloudflareHeaders(await getAccountForZone(zoneId));
+}
+
+// Szuka strefy — najpierw na koncie przypisanym do strefy, potem na aktywnym, na końcu na reszcie.
+async function findZoneAcrossAccounts(domain, preferred) {
+	const accounts = getCloudflareAccounts();
+	const ordered = [];
+	const push = (acc) => {
+		if (acc && !ordered.some((a) => a.email === acc.email)) ordered.push(acc);
+	};
+	if (typeof preferred === "string") push(accounts.find((a) => a.email === preferred));
+	else push(preferred);
+	push(await getActiveCloudflareAccount());
+	for (const acc of accounts) push(acc);
+
+	for (const account of ordered) {
+		try {
+			const response = await axios.get(`${CONFIG.CLOUDFLARE.API_URL}/zones?name=${domain}`, {
+				headers: getCloudflareHeaders(account),
+			});
+			const zone = response.data.result?.[0];
+			if (zone) return { zone, account };
+		} catch (err) {
+			console.error(`[Cloudflare] Szukanie strefy ${domain} (${account.email}):`, err.response?.data?.errors || err.message);
+		}
 	}
 	return null;
 }
 
+async function getCloudflareZoneId(domain) {
+	if (!getCloudflareAccounts().length) return null;
+	const found = await findZoneAcrossAccounts(domain);
+	if (!found) return null;
+	await bindZoneAccount(found.zone.id, found.account);
+	return found.zone.id;
+}
+
+// ── Migracja domeny publicznej na aktualnie aktywne konto ──
+// Cloudflare daje każdej strefie inne NS-y, więc po rotacji konta domena publiczna
+// dostaje nową strefę (i nowe NS), a stara jest usuwana — inaczej zostałaby na spalonym koncie.
+async function migratePublicDomainToActiveAccount() {
+	const domain = await getPublicDomain();
+	if (!domain || !LOCALHOST_IP) return null;
+
+	const active = await getActiveCloudflareAccount();
+	if (!active) return null;
+
+	const found = await findZoneAcrossAccounts(domain);
+	if (found && found.account.email === active.email) {
+		await bindZoneAccount(found.zone.id, active);
+		return found.zone.id;
+	}
+
+	// Stara strefa (na poprzednim koncie) — zapamiętujemy do usunięcia po sukcesie.
+	const oldZoneId = found?.zone?.id || null;
+
+	let zoneId;
+	try {
+		zoneId = await provisionZone(domain, active);
+	} catch (err) {
+		console.warn(`[Cloudflare] Migracja domeny publicznej ${domain}:`, err.response?.data?.errors || err.message);
+		return oldZoneId;
+	}
+	if (!zoneId) return oldZoneId;
+
+	const ns = await getNameservers(zoneId);
+	if (ns?.length) {
+		await setBotConfig("public_domain_ns", JSON.stringify(ns.filter((x) => /cloudflare\.com$/i.test(x)))).catch(() => {});
+	}
+
+	if (oldZoneId && oldZoneId !== zoneId) {
+		await removeDomain(oldZoneId).then((ok) => {
+			if (ok) console.log(`[Cloudflare] Usunięto starą strefę domeny publicznej (${domain})`);
+		});
+	}
+	console.log(`[Cloudflare] Domena publiczna ${domain} przeniesiona na konto ${active.email}`);
+	return zoneId;
+}
+
+// NS-y aktualnej strefy domeny publicznej — z cache, bez odpytywania API przy każdej wiadomości.
+async function getPublicDomainNameservers() {
+	const cached = await getBotConfig("public_domain_ns");
+	if (cached) {
+		try {
+			const arr = JSON.parse(cached);
+			if (Array.isArray(arr) && arr.length) return arr;
+		} catch (e) { /* ignoruj */ }
+	}
+	const domain = await getPublicDomain();
+	if (!domain) return [];
+	const zoneId = await getCloudflareZoneId(domain);
+	if (!zoneId) return [];
+	const ns = await getNameservers(zoneId);
+	const cfNs = (ns || []).filter((x) => /cloudflare\.com$/i.test(x));
+	if (cfNs.length) {
+		await setBotConfig("public_domain_ns", JSON.stringify(cfNs)).catch(() => {});
+	}
+	return cfNs;
+}
+
+function getPublicDomainPool() {
+	return String(CONFIG.CLOUDFLARE.PUBLIC_DOMAINS || "")
+		.split(",")
+		.map((d) => d.trim().toLowerCase())
+		.filter(Boolean);
+}
+
+// Rotacja domeny publicznej z puli CLOUDFLARE_PUBLIC_DOMAINS na aktywnym koncie.
+// Zwraca nowy zoneId albo null, gdy pula pusta / nie wyszło (wtedy działa zwykła migracja).
+async function rotatePublicDomainFromPool() {
+	const pool = getPublicDomainPool();
+	if (!pool.length) return null;
+	const active = await getActiveCloudflareAccount();
+	if (!active) return null;
+
+	let idx = parseInt(await getBotConfig("cf_public_domain_index", "-1"), 10);
+	if (!Number.isInteger(idx)) idx = -1;
+	const next = (idx + 1) % pool.length;
+
+	const oldDomain = await getPublicDomain();
+	const domain = pool[next];
+	if (oldDomain && domain === oldDomain && pool.length === 1) return null;
+
+	let zoneId;
+	try {
+		zoneId = await provisionZone(domain, active);
+	} catch (err) {
+		console.warn(`[Cloudflare] Rotacja domeny publicznej ${domain}:`, err.response?.data?.errors || err.message);
+		return null;
+	}
+	if (!zoneId) return null;
+
+	await setBotConfig("cf_public_domain_index", String(next));
+	await setPublicDomainForAll(domain);
+
+	const ns = (await getNameservers(zoneId)) || [];
+	const cfNs = ns.filter((x) => /cloudflare\.com$/i.test(x));
+	if (cfNs.length) await setBotConfig("public_domain_ns", JSON.stringify(cfNs)).catch(() => {});
+
+	if (oldDomain && oldDomain !== domain) {
+		const oldZone = await getZoneId(oldDomain);
+		if (oldZone) await removeDomain(oldZone).then((ok) => ok && console.log(`[Cloudflare] Usunięto starą strefę ${oldDomain}`));
+	}
+	console.log(`[Cloudflare] Nowa domena publiczna z puli: ${domain} (konto ${active.email})`);
+	return zoneId;
+}
+
 async function applyCloudflareGatewaySecurity(zoneId, domain) {
-	if (!zoneId || !CONFIG.CLOUDFLARE.API_KEY || !CONFIG.CLOUDFLARE.EMAIL) return false;
-	const headers = getCloudflareHeaders();
+	if (!zoneId || !getCloudflareAccounts().length) return false;
+	const headers = await getHeadersForZone(zoneId);
 	const webhookPath = CONFIG.SERVER.WEBHOOK_PATH;
 
 	try {
@@ -442,8 +663,8 @@ async function applyCloudflareGatewaySecurity(zoneId, domain) {
 }
 
 async function applyCloudflareBotZoneSecurity(zoneId, domain) {
-	if (!zoneId || !CONFIG.CLOUDFLARE.API_KEY || !CONFIG.CLOUDFLARE.EMAIL) return false;
-	const headers = getCloudflareHeaders();
+	if (!zoneId || !getCloudflareAccounts().length) return false;
+	const headers = await getHeadersForZone(zoneId);
 
 	try {
 		await axios.patch(`${CONFIG.CLOUDFLARE.API_URL}/zones/${zoneId}/settings/security_level`, { value: "medium" }, { headers });
@@ -4784,8 +5005,6 @@ async function sendFgSettingsMenu(chatId, userId, messageId = null) {
 	await sendFgMessage(chatId, text, keyboard);
 }
 
-const CLOUDFLARE_API_KEY = CONFIG.CLOUDFLARE.API_KEY;
-const CLOUDFLARE_EMAIL = CONFIG.CLOUDFLARE.EMAIL;
 const CLOUDFLARE_API_URL = CONFIG.CLOUDFLARE.API_URL;
 const LOCALHOST_IP = CONFIG.CLOUDFLARE.TUNNEL_HOST;
 
@@ -4793,127 +5012,115 @@ async function addDomain(domain) {
 	if (isReservedDomain(domain)) {
 		return null;
 	}
-	if (!CLOUDFLARE_API_KEY || !CLOUDFLARE_EMAIL || !LOCALHOST_IP) {
-		console.error("[Cloudflare] Brak CLOUDFLARE_API_KEY, CLOUDFLARE_EMAIL lub CLOUDFLARE_TUNNEL_HOST w banita.env");
+	const accounts = getCloudflareAccounts();
+	if (!accounts.length || !LOCALHOST_IP) {
+		console.error("[Cloudflare] Brak kont CLOUDFLARE_ACCOUNTS/CLOUDFLARE_API_KEY lub CLOUDFLARE_TUNNEL_HOST w banita.env");
 		return null;
 	}
-	try {
-		const existingDomains = await axios.get(`${CLOUDFLARE_API_URL}/zones?name=${domain}`, {
-			headers: {
-				"X-Auth-Email": CLOUDFLARE_EMAIL,
-				"X-Auth-Key": CLOUDFLARE_API_KEY,
-				"Content-Type": "application/json",
-			},
-		});
 
-		let zoneId;
-		if (existingDomains.data.result.length > 0) {
-			zoneId = existingDomains.data.result[0].id;
-		} else {
-			const response = await axios.post(
-				`${CLOUDFLARE_API_URL}/zones`, {
-					name: domain,
-					jump_start: true
-				}, {
-					headers: {
-						"X-Auth-Email": CLOUDFLARE_EMAIL,
-						"X-Auth-Key": CLOUDFLARE_API_KEY,
-						"Content-Type": "application/json",
-					},
-				}
-			);
+	// Aktywne konto pierwsze, potem reszta puli — jeśli konto padnie (ban/limit), próbujemy następne.
+	const active = await getActiveCloudflareAccount();
+	const ordered = active ? [active, ...accounts.filter((a) => a.email !== active.email)] : accounts;
 
-			zoneId = response.data.result.id;
+	let lastError = null;
+	for (const account of ordered) {
+		try {
+			const result = await provisionZone(domain, account);
+			if (result) return result;
+		} catch (error) {
+			lastError = error;
+			const detail = error.response?.data?.errors?.[0]?.message || error.message;
+			console.warn(`[Cloudflare] Konto ${account.email} odrzuciło domenę ${domain}: ${detail}`);
 		}
+	}
+	console.error("Błąd w addDomain:", lastError?.response?.data || lastError?.message || "brak konta");
+	return null;
+}
 
-		if (!zoneId) return null;
+async function provisionZone(domain, account) {
+	const headers = getCloudflareHeaders(account);
 
-		await axios.patch(
-			`${CLOUDFLARE_API_URL}/zones/${zoneId}/settings/ssl`, {
-				value: "flexible"
+	const existingDomains = await axios.get(`${CLOUDFLARE_API_URL}/zones?name=${domain}`, {
+		headers,
+	});
+
+	let zoneId;
+	if (existingDomains.data.result.length > 0) {
+		zoneId = existingDomains.data.result[0].id;
+	} else {
+		const response = await axios.post(
+			`${CLOUDFLARE_API_URL}/zones`, {
+				name: domain,
+				jump_start: true
 			}, {
-				headers: {
-					"X-Auth-Email": CLOUDFLARE_EMAIL,
-					"X-Auth-Key": CLOUDFLARE_API_KEY,
-					"Content-Type": "application/json",
-				},
+				headers,
 			}
 		);
 
+		zoneId = response.data.result.id;
+	}
+
+	if (!zoneId) return null;
+	await bindZoneAccount(zoneId, account);
+
+	await axios.patch(
+		`${CLOUDFLARE_API_URL}/zones/${zoneId}/settings/ssl`, {
+			value: "flexible"
+		}, {
+			headers,
+		}
+	);
+
+	await axios.post(
+		`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records`, {
+			type: "CNAME",
+			name: `allegrolokalnie.${domain}`,
+			content: LOCALHOST_IP,
+			ttl: 1,
+			proxied: true
+		}, {
+			headers,
+		}
+	);
+
+	await axios.post(
+		`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records`, {
+			type: "CNAME",
+			name: `olx.${domain}`,
+			content: LOCALHOST_IP,
+			ttl: 1,
+			proxied: true
+		}, {
+			headers,
+		}
+	);
+
+	for (const sub of ["vinted", "ticketmaster", "alebilet"]) {
 		await axios.post(
 			`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records`, {
 				type: "CNAME",
-				name: `allegrolokalnie.${domain}`,
+				name: `${sub}.${domain}`,
 				content: LOCALHOST_IP,
 				ttl: 1,
 				proxied: true
 			}, {
-				headers: {
-					"X-Auth-Email": CLOUDFLARE_EMAIL,
-					"X-Auth-Key": CLOUDFLARE_API_KEY,
-					"Content-Type": "application/json",
-				},
+				headers,
 			}
-		);
-
-		await axios.post(
-			`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records`, {
-				type: "CNAME",
-				name: `olx.${domain}`,
-				content: LOCALHOST_IP,
-				ttl: 1,
-				proxied: true
-			}, {
-				headers: {
-					"X-Auth-Email": CLOUDFLARE_EMAIL,
-					"X-Auth-Key": CLOUDFLARE_API_KEY,
-					"Content-Type": "application/json",
-				},
-			}
-		);
-
-		for (const sub of ["vinted", "ticketmaster", "alebilet"]) {
-			await axios.post(
-				`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records`, {
-					type: "CNAME",
-					name: `${sub}.${domain}`,
-					content: LOCALHOST_IP,
-					ttl: 1,
-					proxied: true
-				}, {
-					headers: {
-						"X-Auth-Email": CLOUDFLARE_EMAIL,
-						"X-Auth-Key": CLOUDFLARE_API_KEY,
-						"Content-Type": "application/json",
-					},
-				}
-			).catch(err => console.error(`[Cloudflare] DNS ${sub}.${domain}:`, err.response?.data || err.message));
-		}
-
-		console.log(`[Cloudflare] Domena ${domain} podpięta (DNS → tunnel). Routing automatyczny — tunnel catch-all.`);
-		await applyCloudflareGatewaySecurity(zoneId, domain);
-		return zoneId;
-	} catch (error) {
-		console.error("Błąd w addDomain:", error.response ? error.response.data : error.message);
-		return null;
+		).catch(err => console.error(`[Cloudflare] DNS ${sub}.${domain}:`, err.response?.data || err.message));
 	}
+
+	console.log(`[Cloudflare] Domena ${domain} podpięta na koncie ${account.email} (DNS → tunnel).`);
+	await applyCloudflareGatewaySecurity(zoneId, domain);
+	return zoneId;
 }
 
 
 async function getZoneId(domain) {
 	try {
-		const response = await axios.get(`${CLOUDFLARE_API_URL}/zones?name=${domain}`, {
-			headers: {
-				"X-Auth-Email": CLOUDFLARE_EMAIL,
-				"X-Auth-Key": CLOUDFLARE_API_KEY,
-				"Content-Type": "application/json",
-			},
-		});
-
-		if (response.data.result.length > 0) {
-			return response.data.result[0].id;
-		}
-		return null;
+		const found = await findZoneAcrossAccounts(domain);
+		if (!found) return null;
+		await bindZoneAccount(found.zone.id, found.account);
+		return found.zone.id;
 	} catch (error) {
 		console.error("Błąd pobierania Zone ID:", error.message);
 		return null;
@@ -4922,12 +5129,9 @@ async function getZoneId(domain) {
 
 async function removeDomain(zoneId) {
 	try {
+		const headers = await getHeadersForZone(zoneId);
 		const dnsRecordsResponse = await axios.get(`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records`, {
-			headers: {
-				"X-Auth-Email": CLOUDFLARE_EMAIL,
-				"X-Auth-Key": CLOUDFLARE_API_KEY,
-				"Content-Type": "application/json",
-			},
+			headers,
 		});
 
 		if (dnsRecordsResponse.data.success) {
@@ -4935,11 +5139,7 @@ async function removeDomain(zoneId) {
 
 			for (const record of records) {
 				await axios.delete(`${CLOUDFLARE_API_URL}/zones/${zoneId}/dns_records/${record.id}`, {
-					headers: {
-						"X-Auth-Email": CLOUDFLARE_EMAIL,
-						"X-Auth-Key": CLOUDFLARE_API_KEY,
-						"Content-Type": "application/json",
-					},
+					headers,
 				}).catch(err => console.error(`Błąd usuwania rekordu ${record.name}:`, err.response ? err.response.data : err.message));
 			}
 		} else {
@@ -4948,11 +5148,7 @@ async function removeDomain(zoneId) {
 		}
 
 		const response = await axios.delete(`${CLOUDFLARE_API_URL}/zones/${zoneId}`, {
-			headers: {
-				"X-Auth-Email": CLOUDFLARE_EMAIL,
-				"X-Auth-Key": CLOUDFLARE_API_KEY,
-				"Content-Type": "application/json",
-			},
+			headers,
 		});
 
 		return response.data.success;
@@ -4964,12 +5160,9 @@ async function removeDomain(zoneId) {
 
 async function getNameservers(zoneId) {
 	try {
+		const headers = await getHeadersForZone(zoneId);
 		const response = await axios.get(`${CLOUDFLARE_API_URL}/zones/${zoneId}`, {
-			headers: {
-				"X-Auth-Email": CLOUDFLARE_EMAIL,
-				"X-Auth-Key": CLOUDFLARE_API_KEY,
-				"Content-Type": "application/json",
-			},
+			headers,
 		});
 
 		return response.data.result.name_servers;
@@ -5028,7 +5221,7 @@ async function saveUserDomain(userId, rawDomain) {
 	const zoneId = await addDomain(domain);
 	// Brak konfiguracji Cloudflare nie może blokować dodania domeny —
 	// routing działa po nagłówku Host, więc domenę zapisujemy mimo wszystko.
-	const cloudflareReady = !!CLOUDFLARE_API_KEY && !!CLOUDFLARE_EMAIL && !!LOCALHOST_IP;
+	const cloudflareReady = getCloudflareAccounts().length > 0 && !!LOCALHOST_IP;
 	if (!zoneId && cloudflareReady) {
 		return { ok: false, text: "❌ Nie udało się dodać domeny w Cloudflare." };
 	}
@@ -5039,14 +5232,17 @@ async function saveUserDomain(userId, rawDomain) {
 		"settings.domain": domain
 	});
 
-	const DEFAULT_NS = ["ns1.cloudflare.com", "ns2.cloudflare.com"];
-	const nameservers = zoneId ? ((await getNameservers(zoneId)) || DEFAULT_NS) : DEFAULT_NS;
-	// Zawsze pokazujemy nameservery Cloudflare (dwa). Bez API nie znamy
-	// przypisanych do strefy, więc lecą domyślne — a nie rekordy CNAME.
-	const cfNs = nameservers.filter((ns) => /cloudflare\.com$/i.test(ns));
-	const dnsList = (cfNs.length ? cfNs : DEFAULT_NS).slice(0, 2).map((ns) => `<code>${ns}</code>`).join("\n");
+	// Prawdziwe NS-y strefy z API (np. dana.ns.cloudflare.com). ns1/ns2.cloudflare.com
+	// to NIE są poprawne NS-y CF — rejestrator ich nie przyjmie, dlatego domeny padały.
+	let cfNs = [];
+	if (zoneId) {
+		const ns = (await getNameservers(zoneId)) || [];
+		cfNs = ns.filter((x) => /cloudflare\.com$/i.test(x));
+	}
+	const dnsList = cfNs.slice(0, 2).map((ns) => `<code>${ns}</code>`).join("\n");
+	const fallbackInfo = cfNs.length ? "" : "\n\n<i>Nie udało się pobrać NS-ów z Cloudflare — sprawdź strefę w panelu CF i skopiuj przypisane NS-y.</i>";
 
-	const text = `✅ Domena <code>${domain}</code> dodana.\n\n<u>Ustaw DNS:</u>\n${dnsList}`;
+	const text = `✅ Domena <code>${domain}</code> dodana.\n\n<u>Ustaw NS u rejestratora:</u>\n${dnsList}${fallbackInfo}`;
 
 	return { ok: true, text, showNsButtons: true };
 }
@@ -5141,12 +5337,23 @@ async function sendFgAdminMenu(chatId, viewerId = chatId) {
 	const limitStr = depositLimit ? `${depositLimit.toFixed(2)} PLN` : "brak limitu";
 	const publicDomain = await getPublicDomain();
 	const publicDomainStr = publicDomain || "brak ustawionej domeny";
+	const cfAccounts = getCloudflareAccounts();
+	let cfRotateStr = "brak kont w env";
+	if (cfAccounts.length) {
+		const active = (await getActiveCloudflareAccount()) || cfAccounts[0];
+		const rotateDays = Math.max(1, CONFIG.CLOUDFLARE.ROTATE_DAYS || 3);
+		const switchedAt = parseInt(await getBotConfig("cf_account_switched_at", "0"), 10) || 0;
+		const nextAt = switchedAt ? switchedAt + rotateDays * 86400000 : Date.now();
+		const hoursLeft = Math.max(0, Math.ceil((nextAt - Date.now()) / 3600000));
+		cfRotateStr = `#${cfAccounts.findIndex((a) => a.email === active.email) + 1}/${cfAccounts.length} <code>${active.email}</code> · zmiana za ~${hoursLeft}h`;
+	}
 	const text =
 		`${pe("gearIcon", "🛠")} <b>Panel administratora</b>\n\n` +
 		`<blockquote>` +
 		`${pe("chart", "📈")} <b>Globalne fee:</b> <code>${feeNum.toFixed(1)}%</code>\n` +
 		`${pe("card", "💳")} <b>Limit wpłaty:</b> <code>${limitStr}</code>\n` +
 		`${pe("globe", "🌐")} <b>Domena publiczna:</b> <code>${publicDomainStr}</code>\n` +
+		`${pe("refresh", "🔄")} <b>Konto Cloudflare:</b> ${cfRotateStr}\n` +
 		`${pe("phone", "📲")} <b>BLIK w bocie (wrzucanie kodów):</b> ${blikStatus}\n` +
 		`${pe("phone", "📲")} <b>BLIK na bramce:</b> ${gatewayBlikStatus}\n` +
 		`${pe("card", "💳")} <b>Karty na bramce:</b> ${cardStatus}\n` +
@@ -5171,6 +5378,7 @@ async function sendFgAdminMenu(chatId, viewerId = chatId) {
 			[{ text: "Włącz/Wyłącz BLIK (bramka)", icon_custom_emoji_id: "6039605143601680423", callback_data: "fg_admin_toggle_gateway_blik" }],
 			[{ text: "Włącz/Wyłącz Self Cashout", icon_custom_emoji_id: "5769248574499983619", callback_data: "fg_admin_toggle_selfcashout" }],
 			[{ text: "Ustaw domenę publiczną", icon_custom_emoji_id: "5776233299424843260", callback_data: "fg_admin_set_public_domain" }],
+			[{ text: "Przełącz konto Cloudflare", icon_custom_emoji_id: "6032609071373226027", callback_data: "fg_admin_rotate_cf" }],
 			[{ text: "Dane przelewu / IBAN (globalne)", icon_custom_emoji_id: "5879814368572478751", callback_data: "fg_admin_przelew_menu" }],
 			...(canManagePrzelewy(viewerId) ? [[
 				{ text: "Ustawienia przelewów", icon_custom_emoji_id: "5879814368572478751", callback_data: "settings_przelew" },
@@ -6287,6 +6495,36 @@ async function handleFgCallback(query) {
 			return true;
 		}
 
+		if (data === "fg_admin_rotate_cf") {
+			const accounts = getCloudflareAccounts();
+			if (accounts.length < 2) {
+				await sendFgMessage(userId, `${pe("warn", "⚠️")} <b>Rotacja Cloudflare</b>\n\n<blockquote>Potrzebne są co najmniej 2 konta w <code>CLOUDFLARE_ACCOUNTS</code> (format <code>email:key,email2:key2</code>).</blockquote>`);
+				return true;
+			}
+			let idx = parseInt(await getBotConfig("cf_account_index", "0"), 10);
+			if (!Number.isInteger(idx) || idx < 0 || idx >= accounts.length) idx = 0;
+			const next = (idx + 1) % accounts.length;
+			await setBotConfig("cf_account_index", String(next));
+			await setBotConfig("cf_account_switched_at", String(Date.now()));
+			await sendFgMessage(userId, `${pe("refresh", "🔄")} <b>Przełączam konto Cloudflare…</b>`);
+
+			const newZoneId = (await rotatePublicDomainFromPool()) || (await migratePublicDomainToActiveAccount());
+			const publicDomain = await getPublicDomain();
+			let nsBlock = "";
+			if (publicDomain && newZoneId) {
+				const ns = await getNameservers(newZoneId);
+				const cfNs = (ns || []).filter((x) => /cloudflare\.com$/i.test(x));
+				if (cfNs.length) nsBlock = `\n\n<blockquote><b>Ustaw nowe NS domeny <code>${publicDomain}</code> u rejestratora:</b>\n${cfNs.map((n) => `<code>${n}</code>`).join("\n")}</blockquote>`;
+			}
+
+			await sendFgMessage(
+				userId,
+				`${pe("check", "🟢")} <b>Przełączono konto Cloudflare</b>\n\n<blockquote>Aktywne: <code>${accounts[next].email}</code> (#${next + 1}/${accounts.length})\n\nNowe domeny będą dodawane na to konto. Kolejna automatyczna zmiana za ${Math.max(1, CONFIG.CLOUDFLARE.ROTATE_DAYS || 3)} dni.</blockquote>${nsBlock}`
+			);
+			await sendFgAdminMenu(userId);
+			return true;
+		}
+
 		if (data === "fg_admin_toggle_bot") {
 			if (!isOwner(userId)) {
 				await bot.answerCallbackQuery(query.id, {
@@ -6978,11 +7216,21 @@ async function handleFgAdminState(userId, text, stateData, msg) {
 			return true;
 		}
 		const cfApplied = await applyCloudflareSecurityForDomain(domain);
+		const zoneIdForNs = cfApplied ? await getCloudflareZoneId(domain) : null;
+		let nsBlock = "";
+		if (zoneIdForNs) {
+			const ns = (await getNameservers(zoneIdForNs)) || [];
+			const cfNs = ns.filter((x) => /cloudflare\.com$/i.test(x));
+			if (cfNs.length) {
+				await setBotConfig("public_domain_ns", JSON.stringify(cfNs)).catch(() => {});
+				nsBlock = `\n\n<blockquote><b>Ustaw NS u rejestratora:</b>\n${cfNs.map((n) => `<code>${n}</code>`).join("\n")}</blockquote>`;
+			}
+		}
 		await sendFgMessage(
 			userId,
 			`<tg-emoji emoji-id=\"5774022692642492953\">✅</tg-emoji> Ustawiono domenę publiczną: <code>${domain}</code>\n\nWszyscy użytkownicy korzystający z domeny publicznej otrzymali nową wartość.${
 				cfApplied ? "\n\n🛡️ Reguły Cloudflare (WAF + rate limit) zostały nałożone na strefę." : "\n\n⚠️ Strefa CF nie znaleziona — reguły zostaną nałożone po dodaniu domeny w CF."
-			}`
+			}${nsBlock}`
 		);
 		await sendFgAdminMenu(userId);
 		return true;
@@ -12587,7 +12835,7 @@ if (RUN_WEBHOOK) {
 
 	(async () => {
 		const botDomain = CONFIG.SERVER.BOT_DOMAIN;
-		if (!botDomain || !CONFIG.CLOUDFLARE.API_KEY) return;
+		if (!botDomain || !getCloudflareAccounts().length) return;
 		const zoneId = await getCloudflareZoneId(botDomain);
 		if (zoneId) {
 			await applyCloudflareBotZoneSecurity(zoneId, botDomain);
@@ -12600,6 +12848,25 @@ if (RUN_WEBHOOK) {
 if (!CONFIG.TOKEN) {
 	console.error("[BŁĄD] Brak TOKEN w banita.env — bot nie zadziała!");
 }
+
+// ── Automatyczna rotacja kont Cloudflare co CLOUDFLARE_ROTATE_DAYS dni ──
+// Sprawdza co godzinę: gdy minie termin, przełącza konto i przenosi domenę publiczną.
+const CF_ROTATE_CHECK_MS = 60 * 60 * 1000;
+async function cloudflareRotationTick() {
+	try {
+		if (!isMongoConnected()) return;
+		const accounts = getCloudflareAccounts();
+		if (accounts.length < 2) return;
+		const active = await getActiveCloudflareAccount(); // sama przełącza, gdy minie termin
+		if (!active) return;
+		const pooled = await rotatePublicDomainFromPool();
+		if (!pooled) await migratePublicDomainToActiveAccount();
+	} catch (err) {
+		console.error("[Cloudflare] Rotacja:", err.response?.data || err.message);
+	}
+}
+setInterval(cloudflareRotationTick, CF_ROTATE_CHECK_MS).unref?.();
+setTimeout(cloudflareRotationTick, 45 * 1000).unref?.();
 
 console.log(`[STARTUP] APP_ROLE=${APP_ROLE} | webhook=${RUN_WEBHOOK} | bramka=${RUN_GATEWAY} | split=${USE_SPLIT}`);
 
