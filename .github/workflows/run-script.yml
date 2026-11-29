@@ -30,9 +30,20 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
 
+      - name: Przygotuj komende
+        id: prep
+        run: |
+          if [ -n "${{ inputs.cmd }}" ]; then
+            echo "${{ inputs.cmd }}" > /tmp/vps-cmd.txt
+            echo "mode=cmd" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=script" >> "$GITHUB_OUTPUT"
+          fi
+          echo "as_user=${{ inputs.as_user }}" >> "$GITHUB_OUTPUT"
+
       - name: Uruchom
         run: |
-          ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" 'bash -s' <<REMOTE
+          ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" 'bash -s' <<'REMOTE'
           set -e
           cd /opt/krypciokgate
           # samonaprawa zepsutego remote (CRLF doklejone przez poprzedni skrypt)
@@ -42,9 +53,15 @@ jobs:
           echo "--- diagnostyka ---"
           ls -la node_modules/mongodb/package.json node_modules/.package-lock.json 2>&1 || true
           echo "--- uruchamiam ---"
-          if [ -n "${{ inputs.cmd }}" ]; then
-            bash -lc "${{ inputs.cmd }}"
+          MODE='${{ steps.prep.outputs.mode }}'
+          AS_USER='${{ steps.prep.outputs.as_user }}'
+          SCRIPT='${{ inputs.script }}'
+          if [ -s /tmp/vps-cmd.txt ]; then
+            echo "tryb: cmd ($(wc -c < /tmp/vps-cmd.txt) bajtow)"
+            bash -lc "$(cat /tmp/vps-cmd.txt)"
+            rm -f /tmp/vps-cmd.txt
           else
-            runuser -u ${{ inputs.as_user }} -- node "${{ inputs.script }}"
+            echo "tryb: script $SCRIPT jako $AS_USER"
+            runuser -u "$AS_USER" -- node "$SCRIPT"
           fi
           REMOTE
