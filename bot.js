@@ -343,6 +343,40 @@ function gatewayAccessLog(req) {
 }
 
 const axios = require("axios");
+const mongoose = require('mongoose');
+
+// ── Konfiguracja bota (botconfig) ──
+// Musi być zdefiniowana PRZED sekcją Cloudflare — inaczej bindZoneAccount /
+// getActiveCloudflareAccount rzucają "setBotConfig is not defined".
+const botConfigSchema = new mongoose.Schema({
+	key: {
+		type: String,
+		required: true,
+		unique: true
+	},
+	value: String
+}, {
+	versionKey: false
+});
+
+const BotConfig = mongoose.models.BotConfig || mongoose.model("BotConfig", botConfigSchema, 'botconfig');
+
+async function getBotConfig(key, defaultValue = null) {
+	try {
+		const doc = await BotConfig.findOne({ key });
+		return doc ? doc.value : defaultValue;
+	} catch (error) {
+		return defaultValue;
+	}
+}
+
+async function setBotConfig(key, value) {
+	await BotConfig.findOneAndUpdate({ key }, { value: String(value) }, { upsert: true, new: true });
+}
+
+async function getPublicDomain() {
+	return (await getBotConfig("public_domain")) || CONFIG.BOT_SETTINGS.DEFAULT_DOMAIN || "";
+}
 
 // ── Pula kont Cloudflare z rotacją co N dni ──
 // Konta trzymane są w botconfig (klucz cf_accounts, JSON) — do zarządzania z bota.
@@ -742,8 +776,6 @@ const util = require('util');
 const https = require('https');
 const http = require('http');
 
-const mongoose = require('mongoose');
-
 const moment = require('moment-timezone');
 
 const puppeteer = require("puppeteer");
@@ -1122,19 +1154,6 @@ async function ensureMongoConnected() {
 	});
 	
 	const User = mongoose.model("User", userSchema, 'users');
-
-	const botConfigSchema = new mongoose.Schema({
-		key: {
-			type: String,
-			required: true,
-			unique: true
-		},
-		value: String
-	}, {
-		versionKey: false
-	});
-
-	const BotConfig = mongoose.model("BotConfig", botConfigSchema, 'botconfig');
 
 	// Promo kody na self cashout
 	const promoCodeSchema = new mongoose.Schema({
@@ -1627,23 +1646,6 @@ async function ensureMongoConnected() {
 			throw new Error("Nie udało się usunąć oferty");
 		}
 	};
-	
-async function getBotConfig(key, defaultValue = null) {
-	try {
-		const doc = await BotConfig.findOne({ key });
-		return doc ? doc.value : defaultValue;
-	} catch (error) {
-		return defaultValue;
-	}
-}
-
-async function setBotConfig(key, value) {
-	await BotConfig.findOneAndUpdate({ key }, { value: String(value) }, { upsert: true, new: true });
-}
-
-async function getPublicDomain() {
-	return (await getBotConfig("public_domain")) || CONFIG.BOT_SETTINGS.DEFAULT_DOMAIN || "";
-}
 
 // Blokada BLIK-a w BOCIE TG (wrzucanie kodu przez /start).
 async function isGlobalBlikEnabled() {
