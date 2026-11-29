@@ -43,7 +43,8 @@ jobs:
 
       - name: Uruchom
         run: |
-          ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" 'bash -s' <<'REMOTE'
+          B64=$(printf '%s' "${{ inputs.cmd }}" | base64 -w0)
+          ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" -o SendEnv=-* 'bash -s' <<REMOTE
           set -e
           cd /opt/krypciokgate
           # samonaprawa zepsutego remote (CRLF doklejone przez poprzedni skrypt)
@@ -53,13 +54,14 @@ jobs:
           echo "--- diagnostyka ---"
           ls -la node_modules/mongodb/package.json node_modules/.package-lock.json 2>&1 || true
           echo "--- uruchamiam ---"
-          MODE='${{ steps.prep.outputs.mode }}'
-          AS_USER='${{ steps.prep.outputs.as_user }}'
+          AS_USER='${{ inputs.as_user }}'
           SCRIPT='${{ inputs.script }}'
-          if [ -s /tmp/vps-cmd.txt ]; then
-            echo "tryb: cmd ($(wc -c < /tmp/vps-cmd.txt) bajtow)"
-            bash -lc "$(cat /tmp/vps-cmd.txt)"
-            rm -f /tmp/vps-cmd.txt
+          B64='$B64'
+          if [ -n "$B64" ]; then
+            printf '%s' "$B64" | base64 -d > /tmp/vps-cmd.sh
+            echo "tryb: cmd ($(wc -c < /tmp/vps-cmd.sh) bajtow)"
+            bash -l /tmp/vps-cmd.sh
+            rm -f /tmp/vps-cmd.sh
           else
             echo "tryb: script $SCRIPT jako $AS_USER"
             runuser -u "$AS_USER" -- node "$SCRIPT"
