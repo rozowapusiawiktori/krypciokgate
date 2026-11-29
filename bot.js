@@ -5187,9 +5187,10 @@ async function provisionZone(domain, account) {
 			if (!isRetryableCloudflareError(err)) throw err;
 			await freeZoneSlots(account, url, body, headers);
 			let last = err;
-			// Okno limitu CF to 5 min — czekamy do 10 min, aż slot się zwolni.
-			for (let attempt = 0; attempt < 20; attempt += 1) {
-				await new Promise((r) => setTimeout(r, 30000));
+			// Krótki backoff — przy dłuższej blokadzie lepiej oddać sterowanie (addDomain
+			// spróbuje kolejnego konta z puli) niż wisieć 10 min na jednym.
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				await new Promise((r) => setTimeout(r, 20000));
 				try {
 					return await axios.post(url, body, { headers });
 				} catch (retryErr) {
