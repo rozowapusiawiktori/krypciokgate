@@ -17,16 +17,32 @@ function headers(acc) {
 const acc = { email: EMAIL, key: KEY };
 
 async function freeSlots(account, h, skip) {
+	const protect = new Set([skip, process.env.BOT_DOMAIN].filter(Boolean));
 	const list = await axios.get(`${API}/zones?per_page=100`, { headers: h });
 	const zones = list.data.result || [];
 	const cand = zones.filter((z) => ['pending', 'initializing'].includes(z.status))
-		.filter((z) => z.name !== skip)
+		.filter((z) => !protect.has(z.name))
 		.sort((a, b) => new Date(a.modified_on) - new Date(b.modified_on));
 	console.log('stref przed:', zones.length, '| kandydaci do usuniecia:', cand.length);
-	for (const z of cand.slice(0, Math.max(3, zones.length - 5))) {
+	for (const z of cand) {
 		await axios.delete(`${API}/zones/${z.id}`, { headers: h });
 		console.log('usunieto porzucona:', z.name, z.status);
 	}
+}
+
+async function post(url, body, h) {
+	let last;
+	for (let i = 0; i < 8; i += 1) {
+		try {
+			return await axios.post(url, body, { headers: h });
+		} catch (e) {
+			last = e;
+			if (e.response?.data?.errors?.[0]?.code !== 1118) throw e;
+			console.log('LIMIT 1118 — czekam na zwolnienie slotu (proba ' + (i + 1) + '/8)...');
+			await new Promise((r) => setTimeout(r, 10000));
+		}
+	}
+	throw last;
 }
 
 (async () => {
@@ -43,12 +59,12 @@ async function freeSlots(account, h, skip) {
 	}
 	let res;
 	try {
-		res = await axios.post(url, body, { headers: h });
+		res = await post(url, body, h);
 	} catch (e) {
 		if (e.response?.data?.errors?.[0]?.code !== 1118) throw e;
 		console.log('LIMIT 1118 — zwalniam miejsce...');
 		await freeSlots(acc, h, domain);
-		res = await axios.post(url, body, { headers: h });
+		res = await post(url, body, h);
 	}
 	const z = res.data.result;
 	console.log('DODANO:', z.name, '| NS:', (z.name_servers || []).join(', '), '| status:', z.status);
