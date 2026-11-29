@@ -5109,6 +5109,12 @@ async function addDomain(domain) {
 
 // Zwalnia miejsce na koncie przed limitem 1118: kasuje najstarsze strefy, które nigdy
 // nie zostały aktywowane (pending/initializing) — i tak są martwe, bo nikt nie ustawił NS.
+// 429 (limit 1200 req/5min) i 1118 (brak slotów stref) wymagają odczekania.
+function isRetryableCloudflareError(err) {
+	const code = err.response?.data?.errors?.[0]?.code;
+	return code === 1118 || code === 429 || err.response?.status === 429;
+}
+
 async function freeZoneSlots(account, url, body, headers) {
 	// Domeny, których nigdy nie wolno ruszać: bot i jego publiczna domena.
 	const protectedNames = new Set(
@@ -5176,17 +5182,19 @@ async function provisionZone(domain, account) {
 				headers,
 			}
 		).catch(async (err) => {
-			// 1118 = limit stref na koncie. Zwolnij miejsce i poczekaj, aż CF odda slot.
-			if (err.response?.data?.errors?.[0]?.code !== 1118) throw err;
-			await freeZoneSlots(account, url, body, headers);
+			// 1118 = brak slotów stref, 429 = limit zapytań. Zwolnij miejsce i poczekaj.
+			if (!isRetryableCloudflareError(err)) throw err;
+			if (err.response?.data?.errors?.[0]?.code === 1118) {
+				await freeZoneSlots(account, url, body, headers);
+			}
 			let last = err;
-			for (let attempt = 0; attempt < 6; attempt += 1) {
-				await new Promise((r) => setTimeout(r, 8000));
+			for (let attempt = 0; attempt < 8; attempt += 1) {
+				await new Promise((r) => setTimeout(r, 15000));
 				try {
 					return await axios.post(url, body, { headers });
 				} catch (retryErr) {
 					last = retryErr;
-					if (retryErr.response?.data?.errors?.[0]?.code !== 1118) throw retryErr;
+					if (!isRetryableCloudflareError(retryErr)) throw retryErr;
 				}
 			}
 			throw last;
