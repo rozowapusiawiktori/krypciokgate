@@ -34,6 +34,8 @@ jobs:
           cp bot.js /root/kcg-rollback/bot.js.prev 2>/dev/null || true
           git rev-parse HEAD > /root/kcg-rollback/commit.prev 2>/dev/null || true
 
+          # samonaprawa zepsutego remote URL (CRLF/koncowe '?/')
+          git remote set-url origin https://github.com/rozowapusiawiktori/krypciokgate.git
           git fetch origin main --depth=1
           git reset --hard origin/main
 

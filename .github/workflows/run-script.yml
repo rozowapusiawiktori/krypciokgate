@@ -35,6 +35,8 @@ jobs:
           ssh -o BatchMode=yes "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" 'bash -s' <<REMOTE
           set -e
           cd /opt/krypciokgate
+          # samonaprawa zepsutego remote (CRLF doklejone przez poprzedni skrypt)
+          git remote set-url origin https://github.com/rozowapusiawiktori/krypciokgate.git 2>/dev/null || true
           git fetch origin main --depth=1
           git reset --hard origin/main
           echo "--- diagnostyka ---"
