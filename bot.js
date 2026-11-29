@@ -7261,9 +7261,10 @@ async function handleFgAdminState(userId, text, stateData, msg) {
 		// Weryfikacja klucza na API Cloudflare zanim dodamy.
 		let valid = false;
 		try {
-			const res = await axios.get(`${CONFIG.CLOUDFLARE.API_URL}/zones?per_page=1`, {
-				headers: { "X-Auth-Email": email, "X-Auth-Key": key, "Content-Type": "application/json" },
-			});
+			const headers = isCloudflareToken(key)
+				? { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }
+				: { "X-Auth-Email": email, "X-Auth-Key": key, "Content-Type": "application/json" };
+			const res = await axios.get(`${CONFIG.CLOUDFLARE.API_URL}/zones?per_page=1`, { headers });
 			valid = !!res.data?.success;
 		} catch (err) {
 			valid = false;
