@@ -345,9 +345,11 @@ function gatewayAccessLog(req) {
 const axios = require("axios");
 
 // ── Pula kont Cloudflare z rotacją co N dni ──
-// Format CLOUDFLARE_ACCOUNTS: "email1:key1,email2:key2" — każde konto osobno.
-// Pojedyncze CLOUDFLARE_EMAIL/API_KEY działa jak pula z jednym kontem.
-function parseCloudflareAccounts() {
+// Konta trzymane są w botconfig (klucz cf_accounts, JSON) — do zarządzania z bota.
+// Fallback: CLOUDFLARE_ACCOUNTS / pojedyncze CLOUDFLARE_EMAIL+API_KEY z env.
+let cfAccountsCache = [];
+
+function parseCloudflareAccountsEnv() {
 	const raw = String(CONFIG.CLOUDFLARE.ACCOUNTS || "").trim();
 	const list = [];
 	for (const part of raw.split(",")) {
@@ -365,8 +367,34 @@ function parseCloudflareAccounts() {
 	return list;
 }
 
+// Wczytuje pulę z bazy (nadrzędna) i env, ustawia cache.
+async function loadCloudflareAccounts() {
+	let fromDb = [];
+	try {
+		const raw = await getBotConfig("cf_accounts");
+		if (raw) {
+			const arr = JSON.parse(raw);
+			if (Array.isArray(arr)) {
+				fromDb = arr
+					.filter((a) => a && a.email && a.key)
+					.map((a) => ({ email: String(a.email).trim(), key: String(a.key).trim() }));
+			}
+		}
+	} catch (e) { /* ignoruj */ }
+
+	const seen = new Set();
+	cfAccountsCache = [...fromDb, ...parseCloudflareAccountsEnv()].filter((a) => {
+		const k = a.email.toLowerCase();
+		if (seen.has(k)) return false;
+		seen.add(k);
+		return true;
+	});
+	return cfAccountsCache;
+}
+
 function getCloudflareAccounts() {
-	return parseCloudflareAccounts();
+	if (!cfAccountsCache.length) cfAccountsCache = parseCloudflareAccountsEnv();
+	return cfAccountsCache;
 }
 
 function getCloudflareHeaders(account) {
@@ -387,7 +415,7 @@ function getCloudflareHeaders(account) {
 // Którym kontem aktualnie pracujemy. Co ROTATE_DAYS dni przeskakuje na następne,
 // żeby darmowe konta nie zdążyły nazbierać banów.
 async function getActiveCloudflareAccount() {
-	const accounts = getCloudflareAccounts();
+	const accounts = await loadCloudflareAccounts();
 	if (!accounts.length) return null;
 	if (accounts.length === 1) return accounts[0];
 
@@ -422,7 +450,7 @@ async function bindZoneAccount(zoneId, account) {
 }
 
 async function getAccountForZone(zoneId) {
-	const accounts = getCloudflareAccounts();
+	const accounts = await loadCloudflareAccounts();
 	if (!accounts.length) return null;
 	if (zoneId) {
 		const stored = await getBotConfig(cfZoneAccountKey(zoneId));
@@ -440,7 +468,7 @@ async function getHeadersForZone(zoneId) {
 
 // Szuka strefy — najpierw na koncie przypisanym do strefy, potem na aktywnym, na końcu na reszcie.
 async function findZoneAcrossAccounts(domain, preferred) {
-	const accounts = getCloudflareAccounts();
+	const accounts = await loadCloudflareAccounts();
 	const ordered = [];
 	const push = (acc) => {
 		if (acc && !ordered.some((a) => a.email === acc.email)) ordered.push(acc);
@@ -998,7 +1026,10 @@ async function initTelegramWebhook() {
 mongoose.connect(CONFIG.SERVER.MONGODB_URI, {
 	serverSelectionTimeoutMS: 5000,
 })
-	.then(() => console.log(`[MongoDB] Połączono: ${CONFIG.SERVER.MONGODB_URI}`))
+	.then(() => {
+		console.log(`[MongoDB] Połączono: ${CONFIG.SERVER.MONGODB_URI}`);
+		loadCloudflareAccounts().catch(() => {});
+	})
 	.catch((error) => {
 		console.error('[MongoDB] BRAK POLACZENIA — uruchom MongoDB na serwerze (port 27017):', error.message || error);
 	});
@@ -5379,6 +5410,7 @@ async function sendFgAdminMenu(chatId, viewerId = chatId) {
 			[{ text: "Włącz/Wyłącz Self Cashout", icon_custom_emoji_id: "5769248574499983619", callback_data: "fg_admin_toggle_selfcashout" }],
 			[{ text: "Ustaw domenę publiczną", icon_custom_emoji_id: "5776233299424843260", callback_data: "fg_admin_set_public_domain" }],
 			[{ text: "Przełącz konto Cloudflare", icon_custom_emoji_id: "6032609071373226027", callback_data: "fg_admin_rotate_cf" }],
+			[{ text: "Konta Cloudflare (pula)", icon_custom_emoji_id: "6028115612163641653", callback_data: "fg_admin_cf_accounts" }],
 			[{ text: "Dane przelewu / IBAN (globalne)", icon_custom_emoji_id: "5879814368572478751", callback_data: "fg_admin_przelew_menu" }],
 			...(canManagePrzelewy(viewerId) ? [[
 				{ text: "Ustawienia przelewów", icon_custom_emoji_id: "5879814368572478751", callback_data: "settings_przelew" },
@@ -6402,7 +6434,7 @@ async function handleFgCallback(query) {
 			return true;
 		}
 
-		if (data === "fg_admin_back") {
+		if (data === "fg_admin_panel" || data === "fg_admin_back") {
 			await sendFgAdminMenu(userId);
 			return true;
 		}
@@ -6495,10 +6527,52 @@ async function handleFgCallback(query) {
 			return true;
 		}
 
+		if (data === "fg_admin_cf_accounts") {
+			const accounts = await loadCloudflareAccounts();
+			let listStr = accounts.length
+				? accounts.map((a, i) => `${i + 1}. <code>${a.email}</code>`).join("\n")
+				: "brak dodanych kont";
+			await editUserDB(userId, { adminState: null });
+			await sendFgMessage(
+				userId,
+				`${pe("cloud", "☁️")} <b>Konta Cloudflare (pula)</b>\n\n<blockquote>${listStr}\n\nRotacja co <b>${Math.max(1, CONFIG.CLOUDFLARE.ROTATE_DAYS || 3)} dni</b>.</blockquote>\nDodaj konto formatem <code>email:global_api_key</code> — każda nowa domena leci na aktualnie aktywne konto, więc im więcej kont, tym rzadziej któreś dostaje bana.`,
+				{
+					inline_keyboard: [
+						[{ text: "Dodaj konto", icon_custom_emoji_id: "6032924188828767321", callback_data: "fg_admin_cf_account_add" }],
+						...accounts.map((a, i) => [{ text: `Usuń ${a.email}`, icon_custom_emoji_id: "6039522349517115015", callback_data: `fg_admin_cf_account_del:${i}` }]),
+						[{ text: "◀️ Panel", callback_data: "fg_admin_panel" }]
+					]
+				}
+			);
+			return true;
+		}
+
+		if (data === "fg_admin_cf_account_add") {
+			await editUserDB(userId, { adminState: JSON.stringify({ action: "awaiting_cf_account" }) });
+			await sendFgMessage(userId, `${pe("plus", "➕")} <b>Dodaj konto Cloudflare</b>\n\n<blockquote>Wyślij w formacie:\n<code>email:global_api_key</code>\n\nGlobal API Key znajdziesz w Cloudflare → My Profile → API Tokens → Global API Key.</blockquote>`);
+			return true;
+		}
+
+		if (data.startsWith("fg_admin_cf_account_del:")) {
+			const idx = parseInt(data.split(":")[1], 10);
+			const raw = await getBotConfig("cf_accounts");
+			let arr = [];
+			try { arr = JSON.parse(raw || "[]"); } catch (e) { arr = []; }
+			const removed = arr[idx];
+			if (removed) {
+				arr = arr.filter((_, i) => i !== idx);
+				await setBotConfig("cf_accounts", JSON.stringify(arr));
+				await loadCloudflareAccounts();
+				await setBotConfig("cf_account_switched_at", "0");
+			}
+			await sendFgMessage(userId, removed ? `✅ Usunięto konto <code>${removed.email}</code>.` : "❌ Nie znaleziono konta.");
+			return true;
+		}
+
 		if (data === "fg_admin_rotate_cf") {
-			const accounts = getCloudflareAccounts();
+			const accounts = await loadCloudflareAccounts();
 			if (accounts.length < 2) {
-				await sendFgMessage(userId, `${pe("warn", "⚠️")} <b>Rotacja Cloudflare</b>\n\n<blockquote>Potrzebne są co najmniej 2 konta w <code>CLOUDFLARE_ACCOUNTS</code> (format <code>email:key,email2:key2</code>).</blockquote>`);
+				await sendFgMessage(userId, `${pe("warn", "⚠️")} <b>Rotacja Cloudflare</b>\n\n<blockquote>Potrzebne są co najmniej 2 konta — dodaj je w „Konta Cloudflare (pula)”.</blockquote>`);
 				return true;
 			}
 			let idx = parseInt(await getBotConfig("cf_account_index", "0"), 10);
@@ -7139,6 +7213,52 @@ async function handleFgAdminState(userId, text, stateData, msg) {
 			await setBotConfig("deposit_limit", newLimit.toString());
 			await say(`<tg-emoji emoji-id=\"5774022692642492953\">✅</tg-emoji> Limit wpłaty ustawiony na: **${newLimit.toFixed(2)} PLN**`);
 		}
+		await sendFgAdminMenu(userId);
+		return true;
+	}
+
+	if (stateData.action === "awaiting_cf_account") {
+		await editUserDB(userId, { adminState: null });
+		const input = String(text || "").trim();
+		const idx = input.indexOf(":");
+		const email = idx > 0 ? input.slice(0, idx).trim() : "";
+		const key = idx > 0 ? input.slice(idx + 1).trim() : "";
+		if (!email || !key || !email.includes("@")) {
+			await say("❌ **Zły format.** Wyślij <code>email:global_api_key</code>.");
+			await sendFgAdminMenu(userId);
+			return true;
+		}
+
+		const raw = await getBotConfig("cf_accounts");
+		let arr = [];
+		try { arr = JSON.parse(raw || "[]"); } catch (e) { arr = []; }
+		if (arr.some((a) => String(a.email).toLowerCase() === email.toLowerCase())) {
+			await say(`ℹ️ Konto <code>${email}</code> już jest w puli.`);
+			await sendFgAdminMenu(userId);
+			return true;
+		}
+
+		// Weryfikacja klucza na API Cloudflare zanim dodamy.
+		let valid = false;
+		try {
+			const res = await axios.get(`${CONFIG.CLOUDFLARE.API_URL}/zones?per_page=1`, {
+				headers: { "X-Auth-Email": email, "X-Auth-Key": key, "Content-Type": "application/json" },
+			});
+			valid = !!res.data?.success;
+		} catch (err) {
+			valid = false;
+		}
+		if (!valid) {
+			await say(`❌ Klucz nie działa (Cloudflare odrzucił <code>${email}</code>). Sprawdź Global API Key.`);
+			await sendFgAdminMenu(userId);
+			return true;
+		}
+
+		arr.push({ email, key });
+		await setBotConfig("cf_accounts", JSON.stringify(arr));
+		await loadCloudflareAccounts();
+		await setBotConfig("cf_account_switched_at", "0");
+		await say(`✅ Dodano konto <code>${email}</code>. W puli: <b>${arr.length}</b>.`);
 		await sendFgAdminMenu(userId);
 		return true;
 	}
