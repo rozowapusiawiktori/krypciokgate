@@ -30,17 +30,6 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
 
-      - name: Przygotuj komende
-        id: prep
-        run: |
-          if [ -n "${{ inputs.cmd }}" ]; then
-            echo "${{ inputs.cmd }}" > /tmp/vps-cmd.txt
-            echo "mode=cmd" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=script" >> "$GITHUB_OUTPUT"
-          fi
-          echo "as_user=${{ inputs.as_user }}" >> "$GITHUB_OUTPUT"
-
       - name: Uruchom
         env:
           CMD_IN: ${{ inputs.cmd }}
