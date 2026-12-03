@@ -5224,6 +5224,9 @@ async function provisionZone(domain, account) {
 	// NS zapisujemy od razu z odpowiedzi API — pobranie GET bywa zablokowane limitem 429.
 	if (createdNameservers?.length) {
 		await setBotConfig(`cf_zone_ns_${zoneId}`, JSON.stringify(createdNameservers)).catch(() => {});
+		// NS-y są przypisane do konta, nie do strefy — trzymamy je jako fallback,
+		// żeby pokazać je użytkownikowi nawet gdy tworzenie strefy wpadnie w limit.
+		await setBotConfig(`cf_account_ns_${account.email}`, JSON.stringify(createdNameservers)).catch(() => {});
 	}
 
 	await axios.patch(
@@ -5394,18 +5397,9 @@ async function saveUserDomain(userId, rawDomain) {
 	// Brak konfiguracji Cloudflare nie może blokować dodania domeny —
 	// routing działa po nagłówku Host, więc domenę zapisujemy mimo wszystko.
 	const cloudflareReady = getCloudflareAccounts().length > 0 && !!LOCALHOST_IP;
-	if (!zoneId && cloudflareReady) {
-		const raw = String(lastCloudflareError || "");
-		let why = raw;
-		if (/exceeded the limit for adding zones/i.test(raw)) why = "konto Cloudflare ma wyczerpany limit nowych stref — spróbuj za kilka minut";
-		else if (/permission/i.test(raw)) why = "token Cloudflare nie ma uprawnień do tworzenia stref";
-		else if (/429|rate limit/i.test(raw)) why = "chwilowy limit zapytań Cloudflare — spróbuj za minutę";
-		const info = why ? `\n\n<i>Powód: ${why}</i>` : "";
-		return {
-			ok: false,
-			text: `❌ Nie udało się dodać domeny w Cloudflare.${info}\n\nKliknij ponów albo spróbuj za chwilę.`
-		};
-	}
+	// Gdy strefy nie da się teraz utworzyć (limit 1118 / 429) i tak zapisujemy domenę,
+	// pokazujemy NS-y przypisane do konta i dobijamy strefę w tle.
+	const pendingZone = !zoneId && cloudflareReady;
 
 	await editUserDB(userId, {
 		"settings.domainMode": "custom",
@@ -5419,13 +5413,67 @@ async function saveUserDomain(userId, rawDomain) {
 	if (zoneId) {
 		const ns = (await getNameservers(zoneId)) || [];
 		cfNs = ns.filter((x) => /cloudflare\.com$/i.test(x));
+	} else {
+		// Strefy nie ma (limit konta) — bierzemy NS-y przypisane do aktywnego konta.
+		cfNs = await getAccountNameservers();
+	}
+	// Domena bez strefy: dobijamy ją w tle, żeby po resecie limitu podpięła się sama.
+	if (pendingZone) {
+		setTimeout(() => {
+			retryDomainZoneInBackground(userId, domain).catch(() => {});
+		}, 60 * 1000).unref?.();
 	}
 	const dnsList = cfNs.slice(0, 2).map((ns) => `<code>${ns}</code>`).join("\n");
-	const fallbackInfo = cfNs.length ? "" : "\n\n<i>Nie udało się pobrać NS-ów z Cloudflare — sprawdź strefę w panelu CF i skopiuj przypisane NS-y.</i>";
+	const fallbackInfo = cfNs.length
+		? ""
+		: "\n\n<i>Nie udało się pobrać NS-ów z Cloudflare — sprawdź strefę w panelu CF i skopiuj przypisane NS-y.</i>";
 
-	const text = `✅ Domena <code>${domain}</code> dodana.\n\n<u>Ustaw NS u rejestratora:</u>\n${dnsList}${fallbackInfo}`;
+	const note = pendingZone
+		? "\n\n<i>Strefa w Cloudflare powstanie automatycznie w tle (konto ma chwilowy limit) — NS-y powyżej są już właściwe, ustaw je u rejestratora.</i>"
+		: "";
+	const text = `✅ Domena <code>${domain}</code> dodana.\n\n<u>Ustaw NS u rejestratora:</u>\n${dnsList}${fallbackInfo}${note}`;
 
 	return { ok: true, text, showNsButtons: true };
+}
+
+// NS-y przypisane do aktywnego konta — działają nawet gdy nie da się utworzyć strefy.
+async function getAccountNameservers() {
+	try {
+		const account = await getActiveCloudflareAccount();
+		if (account) {
+			const cached = JSON.parse((await getBotConfig(`cf_account_ns_${account.email}`)) || "[]");
+			if (Array.isArray(cached) && cached.length) return cached;
+		}
+		for (const a of getCloudflareAccounts()) {
+			const cached = JSON.parse((await getBotConfig(`cf_account_ns_${a.email}`)) || "[]");
+			if (Array.isArray(cached) && cached.length) return cached;
+		}
+	} catch (e) { /* ignoruj */ }
+	return [];
+}
+
+// Ponawia utworzenie strefy dla domeny, która została zapisana bez strefy (limit CF).
+async function retryDomainZoneInBackground(userId, domain) {
+	for (let attempt = 0; attempt < 6; attempt += 1) {
+		const zoneId = await addDomain(domain).catch(() => null);
+		if (zoneId) {
+			console.log(`[Cloudflare] Strefa dla ${domain} powstała w tle po ${attempt + 1} próbach.`);
+			const ns = (await getNameservers(zoneId)) || [];
+			const cfNs = ns.filter((x) => /cloudflare\.com$/i.test(x));
+			if (cfNs.length && sendFgMessage) {
+				await sendFgMessage(
+					userId,
+					`✅ Strefa <code>${domain}</code> została utworzona w Cloudflare.\n\n<u>Ustaw NS u rejestratora:</u>\n${cfNs
+						.slice(0, 2)
+						.map((n) => `<code>${n}</code>`)
+						.join("\n")}`
+				).catch(() => {});
+			}
+			return zoneId;
+		}
+		await new Promise((r) => setTimeout(r, 10 * 60 * 1000));
+	}
+	return null;
 }
 
 async function showUserSettingsMenu(chatId, userId, messageId = null) {
