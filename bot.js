@@ -999,13 +999,56 @@ if (RUN_GATEWAY && !RUN_WEBHOOK) {
 	console.warn("[WEBHOOK] APP_ROLE=gateway — bot NIE odbiera /start! Ustaw APP_ROLE=both w banita.env i zrestartuj PM2.");
 }
 
+// Long polling ratunkowy — bot działa nawet gdy domena webhooka nie ma DNS.
+// Dzięki temu Telegram dostarcza update'y bez pośrednictwa Cloudflare.
+let pollingFallbackActive = false;
+function startPollingFallback(reason) {
+	if (pollingFallbackActive) return;
+	pollingFallbackActive = true;
+	console.warn(`[WEBHOOK] Fallback na LONG POLLING (${reason}) — bot odbiera update'y bez DNS domeny.`);
+	const clearHook = bot.deleteWebhook || bot.deleteWebHook;
+	Promise.resolve(clearHook ? clearHook.call(bot, {}) : null)
+		.catch((e) => console.error("[WEBHOOK] deleteWebhook:", e.message || e))
+		.then(() => {
+			try {
+				bot.startPolling({ restart: true });
+				console.log("[WEBHOOK] Polling aktywny.");
+			} catch (e) {
+				console.error("[WEBHOOK] startPolling:", e.message || e);
+			}
+		});
+}
+
+async function stopPollingFallback() {
+	if (!pollingFallbackActive) return;
+	try {
+		await bot.stopPolling({ cancel: true });
+	} catch (e) { /* ignoruj */ }
+	pollingFallbackActive = false;
+	console.log("[WEBHOOK] Polling zatrzymany — wracam na webhook.");
+}
+
+// Sprawdza, czy Telegram faktycznie przyjął webhook (url niepusty). Zwraca true/false.
+async function webhookLooksHealthy() {
+	const getHookInfoFn = bot.getWebhookInfo || bot.getWebHookInfo;
+	if (!getHookInfoFn) return true;
+	try {
+		const info = await getHookInfoFn.call(bot);
+		return !!(info?.url && !info.last_error_message);
+	} catch (e) {
+		return false;
+	}
+}
+
 async function initTelegramWebhook() {
 	if (!CONFIG.SERVER.WEBHOOK_URL) {
 		console.warn("[SECURITY] Ustaw WEBHOOK_URL w banita.env (domena infrastruktury bota, NIE domena bramki).");
+		startPollingFallback("brak WEBHOOK_URL");
 		return;
 	}
 	if (!CONFIG.SERVER.WEBHOOK_SECRET) {
 		console.error("[SECURITY] Ustaw WEBHOOK_SECRET w banita.env przed uruchomieniem bota.");
+		startPollingFallback("brak WEBHOOK_SECRET");
 		return;
 	}
 
@@ -1022,21 +1065,55 @@ async function initTelegramWebhook() {
 			}
 		} catch (e) {}
 	}
-	await setHookFn.call(bot, webhookTarget, {
-		secret_token: CONFIG.SERVER.WEBHOOK_SECRET,
-		allowed_updates: [
-			"message",
-			"edited_message",
-			"callback_query",
-			"inline_query",
-			"chosen_inline_result"
-		],
-		drop_pending_updates: dropPending
-	});
-	console.log(`[WEBHOOK] Aktywny (infra): ${webhookTarget}`);
-	if (getHookInfoFn) {
-		const info = await getHookInfoFn.call(bot);
-		console.log(`[WEBHOOK] Telegram url: ${info.url || "brak"}, pending: ${info.pending_update_count ?? "?"}, err: ${info.last_error_message || "brak"}`);
+	let hooked = false;
+	try {
+		await setHookFn.call(bot, webhookTarget, {
+			secret_token: CONFIG.SERVER.WEBHOOK_SECRET,
+			allowed_updates: [
+				"message",
+				"edited_message",
+				"callback_query",
+				"inline_query",
+				"chosen_inline_result"
+			],
+			drop_pending_updates: dropPending
+		});
+		console.log(`[WEBHOOK] Aktywny (infra): ${webhookTarget}`);
+		if (getHookInfoFn) {
+			const info = await getHookInfoFn.call(bot);
+			console.log(`[WEBHOOK] Telegram url: ${info.url || "brak"}, pending: ${info.pending_update_count ?? "?"}, err: ${info.last_error_message || "brak"}`);
+			hooked = !!info.url && !info.last_error_message;
+			if (!hooked && info.last_error_message) {
+				console.error(`[WEBHOOK] Telegram nie przyjął webhooka: ${info.last_error_message}`);
+			}
+		} else {
+			hooked = true;
+		}
+	} catch (err) {
+		console.error(`[WEBHOOK] setWebhook nieudany: ${err.message || err}`);
+	}
+
+	// Domena webhooka bez DNS (NXDOMAIN) nie może zabić bota — przechodzimy na polling
+	// i co 10 min próbujemy wrócić na webhook, gdy DNS się naprawi.
+	if (!hooked) {
+		startPollingFallback("Telegram odrzucił webhook (DNS domeny nie działa)");
+		if (!global.__webhookRetryTimer) {
+			global.__webhookRetryTimer = setInterval(async () => {
+				if (!pollingFallbackActive) return;
+				try {
+					const setHook2 = bot.setWebhook || bot.setWebHook;
+					await setHook2.call(bot, webhookTarget, {
+						secret_token: CONFIG.SERVER.WEBHOOK_SECRET,
+						allowed_updates: ["message", "edited_message", "callback_query", "inline_query", "chosen_inline_result"]
+					});
+					if (await webhookLooksHealthy()) {
+						await stopPollingFallback();
+						console.log(`[WEBHOOK] DNS wróciło — webhook znów aktywny: ${webhookTarget}`);
+					}
+				} catch (e) { /* dalej polling */ }
+			}, 10 * 60 * 1000);
+			global.__webhookRetryTimer.unref?.();
+		}
 	}
 	if (getBotDomain()) {
 		console.log(`[DOMAIN] Domena bota (zarezerwowana): ${getBotDomain()}`);
@@ -5347,8 +5424,10 @@ async function getNameservers(zoneId) {
 	return null;
 }
 const domainRegex = /^(?!-)([a-zA-Z0-9-]{1,63})\.([a-zA-Z]{2,})$/;
+// NS-y kont Cloudflare — ostatnia deska ratunku, gdy API wpadnie w limit/nie ma strefy.
+// Cloudflare przypisuje NS-y per konto, więc dla tej puli są zawsze te same.
+const CLOUDFLARE_ACCOUNT_NS = ["dayana.ns.cloudflare.com", "nicolas.ns.cloudflare.com"];
 
-// Logika zapisu domeny — wspólna dla wpisania tekstu i ponowienia.
 // Zwraca obiekt z komunikatem i informacją czy pokazać przyciski NS.
 async function saveUserDomain(userId, rawDomain) {
 	const domain = String(rawDomain || "").trim().toLowerCase();
@@ -5413,9 +5492,14 @@ async function saveUserDomain(userId, rawDomain) {
 	if (zoneId) {
 		const ns = (await getNameservers(zoneId)) || [];
 		cfNs = ns.filter((x) => /cloudflare\.com$/i.test(x));
-	} else {
-		// Strefy nie ma (limit konta) — bierzemy NS-y przypisane do aktywnego konta.
+	}
+	if (!cfNs.length) {
+		// Strefy nie ma (limit konta) albo API odmówiło — bierzemy NS-y konta.
 		cfNs = await getAccountNameservers();
+	}
+	if (!cfNs.length) {
+		// I to zawiodło — oddajemy znane NS-y puli, żeby user zawsze miał co ustawić.
+		cfNs = CLOUDFLARE_ACCOUNT_NS;
 	}
 	// Domena bez strefy: dobijamy ją w tle, żeby po resecie limitu podpięła się sama.
 	if (pendingZone) {
@@ -5437,18 +5521,43 @@ async function saveUserDomain(userId, rawDomain) {
 }
 
 // NS-y przypisane do aktywnego konta — działają nawet gdy nie da się utworzyć strefy.
+// CF przypisuje NS-y na poziomie konta, więc bierzemy je z dowolnej istniejącej strefy.
 async function getAccountNameservers() {
-	try {
-		const account = await getActiveCloudflareAccount();
-		if (account) {
-			const cached = JSON.parse((await getBotConfig(`cf_account_ns_${account.email}`)) || "[]");
-			if (Array.isArray(cached) && cached.length) return cached;
+	const accounts = getCloudflareAccounts();
+	const readCache = async (email) => {
+		try {
+			const cached = JSON.parse((await getBotConfig(`cf_account_ns_${email}`)) || "[]");
+			return Array.isArray(cached) ? cached.filter((n) => /cloudflare\.com$/i.test(n)) : [];
+		} catch (e) {
+			return [];
 		}
-		for (const a of getCloudflareAccounts()) {
-			const cached = JSON.parse((await getBotConfig(`cf_account_ns_${a.email}`)) || "[]");
-			if (Array.isArray(cached) && cached.length) return cached;
+	};
+
+	// 1) cache aktywnego konta, potem reszty puli
+	try {
+		const active = await getActiveCloudflareAccount();
+		if (active) {
+			const cached = await readCache(active.email);
+			if (cached.length) return cached;
 		}
 	} catch (e) { /* ignoruj */ }
+	for (const a of accounts) {
+		const cached = await readCache(a.email);
+		if (cached.length) return cached;
+	}
+
+	// 2) cache pusty — pytamy API o NS-y z pierwszej strefy na koncie i zapisujemy.
+	for (const account of accounts) {
+		try {
+			const headers = getCloudflareHeaders(account);
+			const res = await axios.get(`${CLOUDFLARE_API_URL}/zones?per_page=1`, { headers, timeout: 8000 });
+			const ns = (res.data.result?.[0]?.name_servers || []).filter((n) => /cloudflare\.com$/i.test(n));
+			if (ns.length) {
+				await setBotConfig(`cf_account_ns_${account.email}`, JSON.stringify(ns)).catch(() => {});
+				return ns;
+			}
+		} catch (e) { /* kolejne konto */ }
+	}
 	return [];
 }
 
