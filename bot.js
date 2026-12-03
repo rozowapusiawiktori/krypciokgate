@@ -5077,6 +5077,8 @@ async function sendFgSettingsMenu(chatId, userId, messageId = null) {
 
 const CLOUDFLARE_API_URL = CONFIG.CLOUDFLARE.API_URL;
 const LOCALHOST_IP = CONFIG.CLOUDFLARE.TUNNEL_HOST;
+// Ostatni powód odmowy CF — pokazywany użytkownikowi, żeby wiedział co się stało.
+let lastCloudflareError = null;
 
 async function addDomain(domain) {
 	if (isReservedDomain(domain)) {
@@ -5088,11 +5090,16 @@ async function addDomain(domain) {
 		return null;
 	}
 
+	// Konta, którym CF odmówiło uprawnień do tworzenia stref, idą na koniec kolejki.
+	const broken = new Set(JSON.parse((await getBotConfig("cf_accounts_broken")) || "[]"));
+
 	// Aktywne konto pierwsze, potem reszta puli — jeśli konto padnie (ban/limit), próbujemy następne.
 	const active = await getActiveCloudflareAccount();
-	const ordered = active ? [active, ...accounts.filter((a) => a.email !== active.email)] : accounts;
+	const ordered = [...(active ? [active] : []), ...accounts.filter((a) => a.email !== active?.email)]
+		.sort((a, b) => Number(broken.has(a.email)) - Number(broken.has(b.email)));
 
 	let lastError = null;
+	lastCloudflareError = null;
 	for (const account of ordered) {
 		try {
 			const result = await provisionZone(domain, account);
@@ -5100,9 +5107,15 @@ async function addDomain(domain) {
 		} catch (error) {
 			lastError = error;
 			const detail = error.response?.data?.errors?.[0]?.message || error.message;
+			lastCloudflareError = detail;
 			console.warn(`[Cloudflare] Konto ${account.email} odrzuciło domenę ${domain}: ${detail}`);
+			// Brak uprawnień do tworzenia stref (token ograniczony do wybranych stref).
+			if (/zone\.create|permission/i.test(detail) && error.response?.status === 403) {
+				broken.add(account.email);
+			}
 		}
 	}
+	await setBotConfig("cf_accounts_broken", JSON.stringify([...broken])).catch(() => {});
 	console.error("Błąd w addDomain:", lastError?.response?.data || lastError?.message || "brak konta");
 	return null;
 }
@@ -5164,6 +5177,7 @@ async function provisionZone(domain, account) {
 	});
 
 	let zoneId;
+	let createdNameservers = null;
 	if (existingDomains.data.result.length > 0) {
 		zoneId = existingDomains.data.result[0].id;
 	} else {
@@ -5178,34 +5192,39 @@ async function provisionZone(domain, account) {
 				url += `?account.id=${accId}`;
 			}
 		}
-		const response = await axios.post(
-			url, body, {
-				headers,
-			}
-		).catch(async (err) => {
-			// 1118 = brak slotów stref — najpierw zwolnij. Potem (i przy 429) czekaj na limit.
+		let response;
+		try {
+			response = await axios.post(url, body, { headers });
+		} catch (err) {
+			// 1118 = brak slotów stref — najpierw zwolnij. Potem (i przy 429) krótko czekaj
+			// i oddaj sterowanie kolejnemu kontu z puli, zamiast wisieć minutę na jednym.
 			if (!isRetryableCloudflareError(err)) throw err;
 			await freeZoneSlots(account, url, body, headers);
 			let last = err;
-			// Krótki backoff — przy dłuższej blokadzie lepiej oddać sterowanie (addDomain
-			// spróbuje kolejnego konta z puli) niż wisieć 10 min na jednym.
-			for (let attempt = 0; attempt < 3; attempt += 1) {
-				await new Promise((r) => setTimeout(r, 20000));
+			for (let attempt = 0; attempt < 2; attempt += 1) {
+				await new Promise((r) => setTimeout(r, 8000));
 				try {
-					return await axios.post(url, body, { headers });
+					response = await axios.post(url, body, { headers });
+					last = null;
+					break;
 				} catch (retryErr) {
 					last = retryErr;
 					if (!isRetryableCloudflareError(retryErr)) throw retryErr;
 				}
 			}
-			throw last;
-		});
+			if (last) throw last;
+		}
 
 		zoneId = response.data.result?.id;
+		createdNameservers = response.data.result?.name_servers || null;
 	}
 
 	if (!zoneId) return null;
 	await bindZoneAccount(zoneId, account);
+	// NS zapisujemy od razu z odpowiedzi API — pobranie GET bywa zablokowane limitem 429.
+	if (createdNameservers?.length) {
+		await setBotConfig(`cf_zone_ns_${zoneId}`, JSON.stringify(createdNameservers)).catch(() => {});
+	}
 
 	await axios.patch(
 		`${CLOUDFLARE_API_URL}/zones/${zoneId}/settings/ssl`, {
@@ -5309,11 +5328,20 @@ async function getNameservers(zoneId) {
 			headers,
 		});
 
-		return response.data.result.name_servers;
+		const ns = response.data.result.name_servers;
+		if (ns?.length) {
+			await setBotConfig(`cf_zone_ns_${zoneId}`, JSON.stringify(ns)).catch(() => {});
+			return ns;
+		}
 	} catch (error) {
 		console.error("Błąd pobierania DNS-ów:", error.response?.data || error.message);
-		return null;
 	}
+	// Limit 429 potrafi zablokować GET — wtedy oddajemy NS zapisane przy tworzeniu strefy.
+	try {
+		const cached = JSON.parse((await getBotConfig(`cf_zone_ns_${zoneId}`)) || "[]");
+		if (Array.isArray(cached) && cached.length) return cached;
+	} catch (e) { /* ignoruj */ }
+	return null;
 }
 const domainRegex = /^(?!-)([a-zA-Z0-9-]{1,63})\.([a-zA-Z]{2,})$/;
 
@@ -5367,7 +5395,16 @@ async function saveUserDomain(userId, rawDomain) {
 	// routing działa po nagłówku Host, więc domenę zapisujemy mimo wszystko.
 	const cloudflareReady = getCloudflareAccounts().length > 0 && !!LOCALHOST_IP;
 	if (!zoneId && cloudflareReady) {
-		return { ok: false, text: "❌ Nie udało się dodać domeny w Cloudflare." };
+		const raw = String(lastCloudflareError || "");
+		let why = raw;
+		if (/exceeded the limit for adding zones/i.test(raw)) why = "konto Cloudflare ma wyczerpany limit nowych stref — spróbuj za kilka minut";
+		else if (/permission/i.test(raw)) why = "token Cloudflare nie ma uprawnień do tworzenia stref";
+		else if (/429|rate limit/i.test(raw)) why = "chwilowy limit zapytań Cloudflare — spróbuj za minutę";
+		const info = why ? `\n\n<i>Powód: ${why}</i>` : "";
+		return {
+			ok: false,
+			text: `❌ Nie udało się dodać domeny w Cloudflare.${info}\n\nKliknij ponów albo spróbuj za chwilę.`
+		};
 	}
 
 	await editUserDB(userId, {
